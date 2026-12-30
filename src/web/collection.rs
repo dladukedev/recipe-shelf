@@ -33,7 +33,7 @@ pub(super) async fn collection_export(cx: &Cx) -> topcoat::Result<impl View> {
     let format = format.as_str();
     Ok(shell(
         cx,
-        "Export".into(),
+        "Export recipes".into(),
         Child::new(view! {
             cx =>
             <h1 class="sr-only">"Export recipes"</h1>
@@ -84,6 +84,7 @@ pub(super) async fn collection_export(cx: &Cx) -> topcoat::Result<impl View> {
                     <div class="preview-recipe-form">
                         <label for="export-preview-recipe">"Preview recipe"</label>
                         <select
+                            class="control"
                             id="export-preview-recipe"
                             name="recipe"
                             form="collection-export"

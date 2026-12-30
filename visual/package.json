@@ -1,0 +1,13 @@
+{
+  "name": "recipe-shelf-visual-review",
+  "private": true,
+  "scripts": {
+    "test": "node capture.cjs check",
+    "screenshots": "node capture.cjs capture",
+    "preview": "node capture.cjs preview",
+    "states": "node capture.cjs list"
+  },
+  "devDependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

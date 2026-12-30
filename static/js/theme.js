@@ -1,111 +1,141 @@
 (() => {
-  const key = 'recipe-shelf-theme';
-  const customKey = 'recipe-shelf-custom-theme';
+  const root = document.documentElement;
+  const preferenceKey = root.dataset.themeKey;
+  if (!preferenceKey) return;
+
+  const paletteKey = `${preferenceKey}-custom`;
+  const system = matchMedia('(prefers-color-scheme: dark)');
   const modes = ['light', 'dark'];
   const colors = ['foreground', 'background', 'accent', 'danger'];
-  const media = matchMedia('(prefers-color-scheme: dark)');
-  const root = document.documentElement;
-  const emptyCustom = () => ({enabled: false, light: {}, dark: {}});
   const validColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
-  const parseCustom = value => {
-    const result = emptyCustom();
+  const readChoice = value => modes.includes(value) ? value : 'system';
+  const readStorage = key => {
+    try { return localStorage.getItem(key); } catch { return null; }
+  };
+  const writeStorage = (key, value) => {
+    try { localStorage.setItem(key, value); } catch {}
+  };
+  const emptyPalette = () => ({enabled: false, light: {}, dark: {}});
+  const readPalette = value => {
+    const palette = emptyPalette();
     try {
       const saved = JSON.parse(value);
-      result.enabled = saved?.enabled === true;
+      palette.enabled = saved?.enabled === true;
       for (const mode of modes) {
         for (const color of colors) {
-          const value = saved?.[mode]?.[color];
-          if (validColor(value)) result[mode][color] = value.toLowerCase();
+          const entry = saved?.[mode]?.[color];
+          if (validColor(entry)) palette[mode][color] = entry.toLowerCase();
         }
       }
     } catch {}
-    return result;
+    return palette;
   };
-  let choice = 'system';
-  let custom = emptyCustom();
-  try {
-    choice = localStorage.getItem(key) || 'system';
-    custom = parseCustom(localStorage.getItem(customKey));
-  } catch {}
-  if (!['light', 'dark', 'system'].includes(choice)) choice = 'system';
-  const fields = () => document.querySelectorAll('[data-custom-theme-color]');
-  const syncFields = () => {
-    fields().forEach(input => {
-      input.value = custom[input.dataset.customThemeMode][input.dataset.customThemeColor] || input.defaultValue;
-      input.setCustomValidity('');
-      input.removeAttribute('aria-invalid');
-    });
-  };
-  const apply = () => {
-    const mode = choice === 'system' ? (media.matches ? 'dark' : 'light') : choice;
+
+  if (readStorage(paletteKey) === null) {
+    const legacy = readStorage('recipe-shelf-custom-theme');
+    if (legacy !== null) writeStorage(paletteKey, JSON.stringify(readPalette(legacy)));
+  }
+
+  let choice = readChoice(readStorage(preferenceKey));
+  let palette = readPalette(readStorage(paletteKey));
+  const savePalette = () => writeStorage(paletteKey, JSON.stringify(palette));
+  const fields = () => document.querySelectorAll('input[data-custom-theme-mode][data-custom-theme-color]');
+
+  function applyTheme() {
+    const mode = choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
     root.dataset.theme = mode;
     root.dataset.themeChoice = choice;
+
     for (const color of colors) {
-      if (custom.enabled && custom[mode][color]) root.style.setProperty(`--${color}`, custom[mode][color]);
+      const value = palette.enabled && palette[mode][color];
+      if (value) root.style.setProperty(`--${color}`, value);
       else root.style.removeProperty(`--${color}`);
     }
-    document.querySelectorAll('button[data-theme-choice]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.themeChoice === choice)));
-    const toggle = document.querySelector('[data-custom-theme-toggle]');
-    if (toggle) toggle.checked = custom.enabled;
-    const editor = document.querySelector('[data-custom-theme-editor]');
-    if (editor) editor.hidden = !custom.enabled;
-  };
-  const saveCustom = () => {
-    try { localStorage.setItem(customKey, JSON.stringify(custom)); } catch {}
-  };
-  apply();
-  document.addEventListener('DOMContentLoaded', () => { apply(); syncFields(); });
-  media.addEventListener('change', apply);
-  window.addEventListener('storage', event => {
-    if (event.key === key || event.key === null) {
-      choice = ['light', 'dark'].includes(event.newValue) ? event.newValue : 'system';
+
+    const accent = palette.enabled && palette[mode].accent;
+    if (accent) {
+      // Choose black or white by the relative luminance of the filled accent.
+      const [red, green, blue] = accent.slice(1).match(/../g).map(hex => {
+        const channel = Number.parseInt(hex, 16) / 255;
+        return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+      });
+      const luminance = .2126 * red + .7152 * green + .0722 * blue;
+      root.style.setProperty('--accent-ink', luminance > .179 ? '#000' : '#fff');
+    } else {
+      root.style.removeProperty('--accent-ink');
     }
-    if (event.key === customKey || event.key === null) custom = parseCustom(event.newValue);
-    apply();
+
+    document.querySelectorAll('button[data-theme-choice]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.themeChoice === choice));
+    });
+    const toggle = document.querySelector('[data-custom-theme-toggle]');
+    const editor = document.querySelector('[data-custom-theme-editor]');
+    if (toggle) toggle.checked = palette.enabled;
+    if (editor) editor.hidden = !palette.enabled;
+  }
+
+  function syncFields(edited) {
+    for (const input of fields()) {
+      const {customThemeMode: mode, customThemeColor: color} = input.dataset;
+      if (!modes.includes(mode) || !colors.includes(color) || input === edited) continue;
+      if (edited && (edited.dataset.customThemeMode !== mode || edited.dataset.customThemeColor !== color)) continue;
+      input.value = palette[mode][color] || input.defaultValue;
+      input.setCustomValidity('');
+      input.removeAttribute('aria-invalid');
+    }
+  }
+
+  applyTheme();
+  document.addEventListener('DOMContentLoaded', () => {
+    applyTheme();
+    syncFields();
+    document.querySelectorAll('[data-theme-controls]').forEach(controls => { controls.hidden = false; });
+  });
+  system.addEventListener('change', applyTheme);
+  window.addEventListener('storage', event => {
+    if (event.key !== null && event.key !== preferenceKey && event.key !== paletteKey) return;
+    choice = readChoice(readStorage(preferenceKey));
+    palette = readPalette(readStorage(paletteKey));
+    applyTheme();
     syncFields();
   });
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button[data-theme-choice]');
+    if (button) {
+      choice = readChoice(button.dataset.themeChoice);
+      writeStorage(preferenceKey, choice);
+      applyTheme();
+    } else if (event.target.closest('[data-custom-theme-reset]')) {
+      palette = {...emptyPalette(), enabled: palette.enabled};
+      savePalette();
+      applyTheme();
+      syncFields();
+    }
+  });
+
   document.addEventListener('change', event => {
-    if (event.target.dataset?.customThemeToggle === undefined) return;
-    custom.enabled = event.target.checked;
-    saveCustom();
-    apply();
+    if (!event.target.matches('[data-custom-theme-toggle]')) return;
+    palette.enabled = event.target.checked;
+    savePalette();
+    applyTheme();
     syncFields();
   });
+
   document.addEventListener('input', event => {
     const input = event.target;
-    const mode = input.dataset?.customThemeMode;
-    const color = input.dataset?.customThemeColor;
+    const {customThemeMode: mode, customThemeColor: color} = input.dataset;
     if (!modes.includes(mode) || !colors.includes(color)) return;
     if (!validColor(input.value)) {
-      input.setCustomValidity('Enter a hex color such as #2563eb.');
+      input.setCustomValidity('Enter a six-digit hex color, such as #2563eb.');
       input.setAttribute('aria-invalid', 'true');
       return;
     }
     input.setCustomValidity('');
     input.removeAttribute('aria-invalid');
-    const value = input.value.toLowerCase();
-    custom[mode][color] = value;
-    fields().forEach(other => {
-      if (other === input || other.dataset.customThemeMode !== mode || other.dataset.customThemeColor !== color) return;
-      other.value = value;
-      other.setCustomValidity('');
-      other.removeAttribute('aria-invalid');
-    });
-    saveCustom();
-    apply();
-  });
-  document.addEventListener('click', event => {
-    const button = event.target.closest('button[data-theme-choice]');
-    if (button) {
-      choice = button.dataset.themeChoice;
-      try { localStorage.setItem(key, choice); } catch {}
-      apply();
-    } else if (event.target.closest('[data-custom-theme-reset]')) {
-      custom.light = {};
-      custom.dark = {};
-      saveCustom();
-      apply();
-      syncFields();
-    }
+    palette[mode][color] = input.value.toLowerCase();
+    savePalette();
+    applyTheme();
+    syncFields(input);
   });
 })();

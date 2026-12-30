@@ -19,6 +19,10 @@ pub(super) async fn home(cx: &Cx) -> topcoat::Result<impl View> {
     let page = db(cx, move |a| a.recipe_page(&q, &cat, sort, limit, offset))
         .await
         .map_err(server_error)?;
+    if offset > 0 && offset >= page.total {
+        let last_offset = page.total.saturating_sub(1) / limit * limit;
+        return Err(redirect(list_url(cx, &search, &category, sort, limit, last_offset)).into());
+    }
     let from = list_url(cx, &search, &category, sort, limit, offset);
     Ok(shell(
         cx,
@@ -29,14 +33,16 @@ pub(super) async fn home(cx: &Cx) -> topcoat::Result<impl View> {
             <form
                 class="collection-controls"
                 id="recipe-filters"
+                role="search"
+                aria-label="Recipes"
                 method="get"
                 action=(href!(crate::web::recipes::home))
             >
                 <input type="hidden" name="limit" value=(limit.to_string()) />
-                <div class="search-tools">
+                <div class="search-tools catalog-search">
                     <div class="search-bar">
                         <label class="sr-only" for="recipe-search">
-                            "Search names and descriptions"
+                            "Search recipes"
                         </label>
                         <span class="search-icon" aria-hidden="true">"⌕"</span>
                         <input
@@ -44,13 +50,14 @@ pub(super) async fn home(cx: &Cx) -> topcoat::Result<impl View> {
                             type="search"
                             name="q"
                             value=(search.as_str())
-                            placeholder="Search names and descriptions…"
+                            placeholder="Search recipes…"
+                            aria-keyshortcuts="/"
                         />
-                        <kbd>"/"</kbd>
+                        <kbd aria-hidden="true">"/"</kbd>
                     </div>
                     <label class="sort-control" for="recipe-sort">
                         <span>"Sort"</span>
-                        <select id="recipe-sort" name="sort">
+                        <select class="control" id="recipe-sort" name="sort">
                             <option value="az" selected=(sort == "az")>
                                 "Title A–Z"
                             </option>
@@ -110,32 +117,23 @@ pub(super) async fn home(cx: &Cx) -> topcoat::Result<impl View> {
                     }
                 </p>
                 if page.items.is_empty() {
-                    <section class="empty-state">
-                        <h2>"No recipes found"</h2>
-                        <p class="muted">
-                            "Try another name or description, or clear your filters."
-                        </p>
-                        <a
-                            class="button button-secondary"
-                            href=(href!(crate::web::recipes::home))
-                        >
-                            "Clear search"
-                        </a>
-                        if user.as_ref().is_some_and(|user| user.is_admin) {
-                            <a
-                                class="text-link"
-                                href=(href!(crate::web::settings::folders::folders_settings))
-                            >
-                                "Manage recipe folders →"
-                            </a>
+                    <section class="empty-state stack">
+                        if !search.is_empty() || !category.is_empty() {
+                            <h2>"No recipes found"</h2>
+                            <div><a class="button" href=(href!(crate::web::recipes::home))>"Clear filters"</a></div>
+                        } else {
+                            <h2>"No recipes yet"</h2>
+                            if user.as_ref().is_some_and(|user| user.is_admin) {
+                                <div><a class="button" href=(href!(crate::web::settings::folders::folders_settings))>"Manage recipe folders"</a></div>
+                            }
                         }
                     </section>
                 } else {
-                    <section class="recipe-list" aria-label="Recipes">
+                    <ul class="catalog-list" aria-label="Recipes">
                         for recipe in &page.items {
                             recipe_row(recipe: recipe, from: &from)
                         }
-                    </section>
+                    </ul>
                 }
                 if offset > 0 || offset.saturating_add(page.items.len()) < page.total {
                     <nav class="pagination" aria-label="Recipe pages">

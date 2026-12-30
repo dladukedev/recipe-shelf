@@ -10,25 +10,28 @@ pub(super) fn login_form<'a>(
     cx: &'a Cx,
     title: &'a str,
     heading: &'a str,
-    message: &'a str,
     action: &'a str,
+    guest_access: bool,
 ) -> topcoat::Result<impl View + 'a> {
     let feedback = &topcoat::router::query_params::<FeedbackQuery>(cx)?.fields.0;
     let error = &feedback.error;
+    let setup = action == "/setup";
+    let username_error = match error.as_deref() {
+        Some("username-length") if setup => Some("Enter a username of 1–64 characters."),
+        Some("username-taken") if setup => Some("That username is already in use."),
+        _ => None,
+    };
+    let password_error = setup && error.as_deref() == Some("password-length");
     let created = feedback.created.is_some();
     Ok(shell(
         cx,
         title.to_owned(),
         Child::new(view! {
             cx =>
-            <section class="narrow-card auth-card">
-                if action == "/setup" {
-                    <p class="eyebrow">"Recipe Shelf"</p>
-                }
-                <h1>(heading)</h1>
-                if !message.is_empty() {
-                    <p class="muted">(message)</p>
-                }
+            <section class="panel stack auth-panel">
+                <div class="auth-heading">
+                    <h1>(heading)</h1>
+                </div>
                 if feedback.password.as_deref() == Some("changed") {
                     snackbar(
                         message: "Password changed. Sign in with your new password."
@@ -54,33 +57,55 @@ pub(super) fn login_form<'a>(
                         "Too many sign-in attempts. Wait five minutes and try again."
                     </p>
                 }
-                <form method="post" action=(action) class="stack-form">
+                <form method="post" action=(action) class="stack">
                     csrf_field()
-                    <label for="username">"Username"</label>
-                    <input
-                        id="username"
-                        name="username"
-                        type="text"
-                        autocomplete="username"
-                        required=(true)
-                        maxlength="64"
-                    />
-                    <label for="password">"Password"</label>
-                    <input
-                        id="password"
-                        name="password"
-                        type="password"
-                        autocomplete="current-password"
-                        required=(true)
-                        minlength="8"
-                    />
-                    <button class="button button-primary button-wide" type="submit">
-                        (if action == "/setup" {
-                            "Create administrator"
-                        } else {
-                            "Sign in"
-                        })
-                    </button>
+                    <div class="field">
+                        <label for="username">"Username"</label>
+                        <input
+                            class="control"
+                            id="username"
+                            name="username"
+                            type="text"
+                            autocomplete="username"
+                            required=(true)
+                            maxlength="64"
+                            aria-invalid=(username_error.is_some().to_string())
+                            aria-describedby=(if username_error.is_some() { "setup-username-error" } else { "" })
+                        />
+                        if let Some(message) = username_error {
+                            <p class="field-error" id="setup-username-error" role="alert">(message)</p>
+                        }
+                    </div>
+                    <div class="field">
+                        <label for="password">"Password" if setup { <span class="muted">" (8+ characters)"</span> }</label>
+                        <input
+                            class="control"
+                            id="password"
+                            name="password"
+                            type="password"
+                            autocomplete=(if setup { "new-password" } else { "current-password" })
+                            required=(true)
+                            minlength=(if setup { "8" } else { "1" })
+                            maxlength="1024"
+                            aria-invalid=(password_error.to_string())
+                            aria-describedby=(if password_error { "setup-password-error" } else { "" })
+                        />
+                        if password_error {
+                            <p class="field-error" id="setup-password-error" role="alert">"Enter a password of 8–1024 bytes."</p>
+                        }
+                    </div>
+                    <div class="button-row">
+                        <button class="button button-primary" type="submit">
+                            (if action == "/setup" {
+                                "Create administrator"
+                            } else {
+                                "Sign in"
+                            })
+                        </button>
+                        if guest_access {
+                            <a class="button" href=(href!(crate::web::recipes::home))>"Continue as guest"</a>
+                        }
+                    </div>
                 </form>
             </section>
         }),
@@ -94,10 +119,10 @@ pub(super) async fn setup_get(cx: &Cx) -> topcoat::Result<impl View> {
     }
     login_form(
         cx,
-        "First setup",
-        "Set up your shelf",
-        "Create the first administrator account to begin.",
+        "Set up Recipe Shelf",
+        "Set up Recipe Shelf",
         "/setup",
+        false,
     )
 }
 #[page(POST "/setup")]
@@ -108,19 +133,34 @@ pub(super) async fn setup_post(cx: &Cx, Form(form): Form<Credentials>) -> topcoa
     }
     let username = form.username;
     let password = form.password;
-    match accepted(db(cx, move |a| a.setup(&username, &password)).await)? {
-        true => Err(see_other(
-            href!(crate::web::login::login_get)
+    let setup = db(cx, move |a| {
+        let user = a.setup(&username, &password)?;
+        Ok(a.issue_session(user))
+    })
+    .await;
+    match setup {
+        Ok(Ok(login)) => {
+            set_session(cx, &login.token);
+            Err(see_other(href!(crate::web::recipes::home).resolve(cx)).into())
+        }
+        Ok(Err(error)) => {
+            eprintln!("administrator created but session could not be issued: {error:#}");
+            let location = href!(crate::web::login::login_get)
                 .query([("created", "1")])
-                .resolve(cx),
-        )
-        .into()),
-        false => Err(see_other(
-            href!(crate::web::login::setup_get)
-                .query([("error", "invalid")])
-                .resolve(cx),
-        )
-        .into()),
+                .resolve(cx);
+            Err(see_other(location).into())
+        }
+        Err(error) => {
+            let code = field_failure(Err::<(), _>(error), "invalid")?.unwrap_or("invalid");
+            let location = if db(cx, |a| a.needs_setup()).await.map_err(server_error)? {
+                href!(crate::web::login::setup_get)
+                    .query([("error", code)])
+                    .resolve(cx)
+            } else {
+                href!(crate::web::login::login_get).resolve(cx)
+            };
+            Err(see_other(location).into())
+        }
     }
 }
 #[page("/login")]
@@ -128,7 +168,8 @@ pub(super) async fn login_get(cx: &Cx) -> topcoat::Result<impl View> {
     if db(cx, |a| a.needs_setup()).await.map_err(server_error)? {
         return Err(redirect(href!(crate::web::login::setup_get).resolve(cx)).into());
     }
-    login_form(cx, "Sign in", "Welcome back", "", "/login")
+    let guest_access = !db(cx, |a| a.require_login()).await.map_err(server_error)?;
+    login_form(cx, "Sign in", "Sign in", "/login", guest_access)
 }
 #[page(POST "/login")]
 pub(super) async fn login_post(cx: &Cx, Form(form): Form<Credentials>) -> topcoat::Result<()> {

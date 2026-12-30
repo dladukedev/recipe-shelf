@@ -1,11 +1,22 @@
 //! Bounded data-only Mustache renderer for export templates.
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 const MAX_SOURCE: usize = 64 * 1024;
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_RENDER_WORK: usize = 1_000_000;
+
+#[derive(Debug)]
+pub(crate) struct RenderLimit(&'static str);
+
+impl std::fmt::Display for RenderLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RenderLimit {}
 
 #[derive(Debug)]
 enum Node {
@@ -211,14 +222,14 @@ fn render_nodes(
 ) -> Result<()> {
     *remaining_work = remaining_work
         .checked_sub(1)
-        .ok_or_else(|| anyhow!("template rendering exceeds the work limit"))?;
+        .ok_or(RenderLimit("template rendering exceeds the work limit"))?;
     if depth > MAX_DEPTH {
         bail!("template rendering exceeds 32 levels");
     }
     for node in nodes {
         *remaining_work = remaining_work
             .checked_sub(1)
-            .ok_or_else(|| anyhow!("template rendering exceeds the work limit"))?;
+            .ok_or(RenderLimit("template rendering exceeds the work limit"))?;
         match node {
             Node::Text(text) => push_bounded(out, text)?,
             Node::Variable { name, escaped, pos } => {
@@ -229,7 +240,7 @@ fn render_nodes(
                     } else {
                         push_bounded(out, &rendered)
                     }
-                    .map_err(|e| anyhow!("{e} (tag at byte {pos})"))?;
+                    .with_context(|| format!("rendering tag at byte {pos}"))?;
                 }
             }
             Node::Section {
@@ -331,7 +342,7 @@ fn push_bounded(out: &mut String, text: &str) -> Result<()> {
         .checked_add(text.len())
         .is_none_or(|n| n > MAX_OUTPUT)
     {
-        bail!("rendered template exceeds 4 MiB");
+        return Err(RenderLimit("rendered template exceeds 4 MiB").into());
     }
     out.push_str(text);
     Ok(())

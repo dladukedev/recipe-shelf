@@ -12,10 +12,42 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
         .0;
     let edit_id = i64::try_from(number(selection.edit.as_deref(), "edit", 0)?)
         .map_err(|_| bad_request("edit is out of range"))?;
+    let deleting = if let Some(raw) = selection.delete.as_deref() {
+        let id = raw
+            .parse::<i64>()
+            .map_err(|_| bad_request("Invalid user ID."))?;
+        if id == user.id {
+            return Err(forbidden().into());
+        }
+        Some(
+            people
+                .iter()
+                .find(|person| person.id == id)
+                .cloned()
+                .ok_or_else(not_found)?,
+        )
+    } else {
+        None
+    };
     let editing = people.iter().find(|person| person.id == edit_id).cloned();
     let feedback = &topcoat::router::query_params::<FeedbackQuery>(cx)?.fields.0;
-    let user_error = feedback.error.as_deref() == Some("user");
-    let user_open = editing.is_some() || selection.add.is_some() || user_error;
+    let user_error = feedback.error.as_deref().unwrap_or_default();
+    let username_error = match user_error {
+        "username-length" => Some("Enter a username of 1–64 characters."),
+        "username-taken" => Some("That username is already in use."),
+        _ => None,
+    };
+    let password_error = user_error == "password-length";
+    let opener = editing.as_ref().map_or_else(
+        || "user-add".to_owned(),
+        |user| format!("user-edit-{}", user.id),
+    );
+    let user_open = deleting.is_none()
+        && (editing.is_some()
+            || selection.add.is_some()
+            || username_error.is_some()
+            || password_error
+            || user_error == "user");
 
     if edit_id != 0 && editing.is_none() {
         return Err(not_found().into());
@@ -25,38 +57,34 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
         settings_frame(
             section: SettingsSection::Users,
             user: &user,
-            <div class="settings-stack">
-                <section class="panel">
-                    <div class="panel-toolbar">
-                        <h2>
-                            "Users "
-                            <span class="tag">(people.len())</span>
-                        </h2>
+            <div class="stack">
+                <section class="panel stack">
+                    <div class="panel-heading">
+                        <h2>"Users"</h2>
                         <a
                             class="button button-primary"
                             href=(href!(users_settings).query([("add", "1")]))
+                            id="user-add"
                             data-modal-link="user-dialog"
                         >
                             "Add user"
                         </a>
                     </div>
-                    <div class="people-list">
+                    <ul class="user-list">
                         for person in &people {
-                            <div class="person">
+                            <li>
                                 <div>
-                                    <strong>
-                                        (person.username.as_str())
-                                        if person.id == user.id {
-                                            " (you)"
-                                        }
-                                    </strong>
+                                    <strong>(person.username.as_str())</strong>
+                                    if person.id == user.id { " (you)" }
                                     <p class="muted">
-                                        (if person.is_admin { "Admin" } else { "User" })
+                                        (if person.is_admin { "Administrator" } else { "User" })
                                     </p>
                                 </div>
                                 <div class="button-row">
                                     <a
                                         class="button button-secondary"
+                                        id=(format!("user-edit-{}", person.id))
+                                        aria-label=(format!("Edit {}", person.username))
                                         data-modal-link="user-dialog"
                                         href=(href!(crate::web::settings::users::users_settings).query(
                                             [("edit", person.id)],
@@ -64,81 +92,64 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
                                     >
                                         "Edit"
                                     </a>
-                                    <form
-                                        method="post"
-                                        action=(href!(crate::web::settings::users::delete_user))
-                                        data-confirm=(format!(
-                                            "Delete the account for {}?",
-                                            person.username,
-                                        ))
-                                    >
-                                        csrf_field()
-                                        <input
-                                            type="hidden"
-                                            name="id"
-                                            value=(person.id.to_string())
-                                        />
-                                        <button
-                                            class="button button-secondary danger"
-                                            type="submit"
-                                            disabled=(person.id == user.id)
-                                        >
-                                            "Delete"
-                                        </button>
-                                    </form>
+                                    if person.id != user.id {
+                                        <a class="button button-danger" id=(format!("delete-user-{}", person.id))
+                                            href=(href!(users_settings).query([("delete", person.id)]))
+                                            data-route-dialog="delete-user-dialog"
+                                            aria-label=(format!("Delete {}", person.username))>"Delete"</a>
+                                    }
                                 </div>
-                            </div>
+                            </li>
                         }
-                    </div>
+                    </ul>
                 </section>
-                <section class="panel">
-                    <h2>"Recipe access"</h2>
-                    <form class="stack-form" method="post" action=(href!(save_access_settings))>
+                <section class="panel stack">
+                    <h2>"Guest access"</h2>
+                    <form class="stack" method="post" action=(href!(save_access_settings))>
                         csrf_field()
-                        <label class="check-row" for="require-login">
+                        <label class="check-row" for="allow-guests">
                             <input
-                                id="require-login"
-                                name="require_login"
+                                id="allow-guests"
+                                name="allow_guests"
                                 type="checkbox"
                                 value="true"
-                                checked=(require_login)
-                                aria-describedby="require-login-help"
+                                checked=(!require_login)
+                                aria-describedby="allow-guests-help"
                             />
-                            "Require Login"
+                            "Allow guest access"
                         </label>
-                        <p class="muted form-hint" id="require-login-help">
-                            "Require users to log in to view the recipe list and recipe details. When off, anyone who can reach this site can browse recipes."
-                        </p>
-                        <button class="button button-primary" type="submit">"Save access settings"</button>
+                        <p class="muted" id="allow-guests-help">"Guests can browse recipes. Exports require sign-in."</p>
+                        <div><button class="button button-primary" type="submit">"Save guest access"</button></div>
                     </form>
                 </section>
                 <dialog
                     id="user-dialog"
+                    data-modal-opener=(opener)
                     class="modal"
                     data-modal=(true)
                     open=(user_open)
                     aria-labelledby="user-dialog-title"
                 >
-                    <div class="modal-header">
+                    <div class="panel-heading modal-heading">
                         <h2 id="user-dialog-title">
-                            (if editing.is_some() { "Update user" } else { "Add user" })
+                            (if editing.is_some() { "Edit user" } else { "Add user" })
                         </h2>
                         <a
-                            class="icon-button"
+                            class="button icon-button"
                             href=(href!(users_settings))
                             data-modal-close=(true)
-                            aria-label="Close user dialog"
+                            aria-label="Close dialog"
                         >
                             "×"
                         </a>
                     </div>
-                    if user_error {
+                    if user_error == "user" {
                         <p class="notice notice-error" role="alert">
-                            "The account could not be changed. Use a unique username, a password of 8–1024 bytes, and keep at least one administrator."
+                            "The account could not be changed. Check that your account still has administrator access and review the changes."
                         </p>
                     }
                     <form
-                        class="stack-form"
+                        class="stack"
                         method="post"
                         action=(if editing.is_some() {
                             href!(crate::web::settings::users::update_user).resolve(cx)
@@ -154,65 +165,40 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
                                 value=(person.id.to_string())
                             />
                         }
-                        <label for="user-name">"Username"</label>
-                        <input
-                            id="user-name"
-                            name="username"
-                            required=(true)
-                            maxlength="64"
-                            autocomplete="off"
-                            value=(editing
-                                .as_ref()
-                                .map(|p| p.username.as_str())
-                                .unwrap_or(""))
-                        />
-                        if editing.as_ref().is_none_or(|p| p.id != user.id) {
-                            <label for="user-password">
-                                (if editing.is_some() {
-                                    "Reset password (optional)"
-                                } else {
-                                    "Password"
-                                })
+                        <div class="field">
+                            <label for="user-name">"Username"</label>
+                            <input class="control" id="user-name" name="username" required=(true)
+                                maxlength="64" autocomplete="username" autofocus=(true)
+                                aria-invalid=(username_error.is_some().to_string())
+                                aria-describedby=(if username_error.is_some() { "user-name-error" } else { "" })
+                                value=(editing.as_ref().map_or("", |person| person.username.as_str())) />
+                            if let Some(message) = username_error {
+                                <p class="notice notice-error" id="user-name-error" role="alert">(message)</p>
+                            }
+                        </div>
+                        if editing.as_ref().is_none_or(|person| person.id != user.id) {
+                            <div class="field">
+                                <label for="user-password">
+                                    if editing.is_some() { "Reset password (optional)" } else {
+                                        "Password" <span class="muted">" (8+ characters)"</span>
+                                    }
+                                </label>
+                                <input class="control" id="user-password" name="password" type="password"
+                                    minlength="8" maxlength="1024" required=(editing.is_none()) autocomplete="new-password"
+                                    aria-invalid=(password_error.to_string())
+                                    aria-describedby=(if password_error { "user-password-error" } else { "" }) />
+                                if password_error {
+                                    <p class="notice notice-error" id="user-password-error" role="alert">"Enter a password of 8–1024 bytes."</p>
+                                }
+                            </div>
+                            <label class="check-row">
+                                <input name="is_admin" type="checkbox" value="true"
+                                    checked=(editing.as_ref().is_some_and(|person| person.is_admin)) />
+                                "Administrator"
                             </label>
-                            <input
-                                id="user-password"
-                                name="password"
-                                type="password"
-                                minlength="8"
-                                maxlength="1024"
-                                required=(editing.is_none())
-                                autocomplete="new-password"
-                            />
-                            <p class="muted form-hint">
-                                (if editing.is_some() {
-                                    "Leave blank to keep the password. A reset signs out this user’s sessions."
-                                } else {
-                                    "At least 8 characters."
-                                })
-                            </p>
                         } else {
-                            <p class="muted">
-                                "Change your password in "
-                                <a
-                                    class="text-link"
-                                    href=(href!(crate::web::settings::basic::settings))
-                                >
-                                    "Basic settings"
-                                </a>
-                                "."
-                            </p>
-                        }
-                        <label class="check-row">
-                            <input
-                                name="is_admin"
-                                type="checkbox"
-                                value="true"
-                                checked=(editing.as_ref().is_some_and(|p| p.is_admin))
-                                disabled=(editing.as_ref().is_some_and(|p| p.id == user.id))
-                            />
-                            "Administrator access"
-                        </label>
-                        if editing.as_ref().is_some_and(|p| p.id == user.id) {
+                            <p class="muted">"Change your password in "
+                                <a class="text-link" href=(href!(crate::web::settings::basic::settings))>"Account"</a>"."</p>
                             <input type="hidden" name="is_admin" value="true" />
                         }
                         <div class="button-row">
@@ -233,6 +219,21 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
                         </div>
                     </form>
                 </dialog>
+                if let Some(person) = &deleting {
+                    <dialog class="modal" id="delete-user-dialog" open=(true) aria-labelledby="delete-user-title" data-inline-dialog-opener=(format!("delete-user-{}", person.id))>
+                        <div class="panel-heading modal-heading">
+                            <h2 id="delete-user-title">"Delete user?"</h2>
+                            <a class="button icon-button" href="/settings/users" data-inline-dialog-close=(true) aria-label="Close dialog">"×"</a>
+                        </div>
+                        <p class="modal-description"><strong>(person.username.as_str())</strong> " will lose access to Recipe Shelf."</p>
+                        <form class="button-row" method="post" action=(href!(delete_user))>
+                            csrf_field()
+                            <input type="hidden" name="id" value=(person.id.to_string()) />
+                            <a class="button" href="/settings/users" data-inline-dialog-close=(true) autofocus=(true)>"Cancel"</a>
+                            <button class="button button-danger" type="submit">"Delete user"</button>
+                        </form>
+                    </dialog>
+                }
             </div>
         )
     })
@@ -241,7 +242,7 @@ pub(in crate::web) async fn users_settings(cx: &Cx) -> topcoat::Result<impl View
 #[derive(Deserialize)]
 pub(in crate::web) struct AccessSettingsForm {
     csrf: String,
-    require_login: Option<bool>,
+    allow_guests: Option<bool>,
 }
 
 #[page(POST "/settings/users/access")]
@@ -252,11 +253,16 @@ pub(in crate::web) async fn save_access_settings(
     require_csrf(cx, &form.csrf)?;
     let actor = require_admin(cx).await?;
     db(cx, move |a| {
-        a.set_require_login(&actor, form.require_login.unwrap_or(false))
+        a.set_require_login(&actor, !form.allow_guests.unwrap_or(false))
     })
     .await
     .map_err(server_error)?;
-    Err(see_other(href!(users_settings).query([("saved", "1")]).resolve(cx)).into())
+    Err(see_other(
+        href!(users_settings)
+            .query([("saved", "guest-access")])
+            .resolve(cx),
+    )
+    .into())
 }
 
 #[derive(Deserialize)]
@@ -276,22 +282,23 @@ pub(in crate::web) async fn create_user(cx: &Cx, Form(form): Form<NewUser>) -> t
         is_admin,
         ..
     } = form;
-    if !accepted(
+    if let Some(error) = field_failure(
         db(cx, move |a| {
             a.create_user(&actor, &username, &password, is_admin.unwrap_or(false))
         })
         .await,
+        "user",
     )? {
         return Err(see_other(
             href!(crate::web::settings::users::users_settings)
-                .query([("error", "user")])
+                .query([("error", error)])
                 .resolve(cx),
         )
         .into());
     }
     Err(see_other(
         href!(crate::web::settings::users::users_settings)
-            .query([("saved", "1")])
+            .query([("saved", "user-added")])
             .resolve(cx),
     )
     .into())
@@ -323,14 +330,16 @@ pub(in crate::web) async fn update_user(
         )
     })
     .await;
-    Err(see_other(if accepted(result)? {
-        "/settings/users?saved=1".to_owned()
-    } else {
-        href!(users_settings)
-            .query([("edit", id.to_string()), ("error", "user".to_owned())])
-            .resolve(cx)
-    })
-    .into())
+    Err(
+        see_other(if let Some(error) = field_failure(result, "user")? {
+            href!(users_settings)
+                .query([("edit", id.to_string()), ("error", error.to_owned())])
+                .resolve(cx)
+        } else {
+            "/settings/users?saved=user-updated".to_owned()
+        })
+        .into(),
+    )
 }
 #[page(POST "/settings/users/delete")]
 pub(in crate::web) async fn delete_user(cx: &Cx, Form(form): Form<IdForm>) -> topcoat::Result<()> {
@@ -338,9 +347,9 @@ pub(in crate::web) async fn delete_user(cx: &Cx, Form(form): Form<IdForm>) -> to
     let actor = require_admin(cx).await?;
     let result = db(cx, move |a| a.delete_user(&actor, form.id)).await;
     Err(see_other(if accepted(result)? {
-        "/settings/users?saved=1"
+        "/settings/users?saved=user-deleted"
     } else {
-        "/settings/users?error=user"
+        "/settings/users?error=delete-user"
     })
     .into())
 }

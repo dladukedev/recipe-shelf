@@ -25,15 +25,19 @@ static RENDER_LOCK: Mutex<()> = Mutex::new(());
 /// The renderer receives only a private JSON input file and private output
 /// directory. No caller-provided paths are passed to Python.
 pub fn render_documents(html: &[String]) -> Result<Vec<Vec<u8>>> {
+    render_with_limits(html, MAX_HTML_BYTES, MAX_PDF_BYTES)
+}
+
+fn render_with_limits(html: &[String], html_limit: usize, pdf_limit: u64) -> Result<Vec<Vec<u8>>> {
     if html.is_empty() {
         return Ok(Vec::new());
     }
     let total_html = html
         .iter()
         .try_fold(0usize, |total, document| total.checked_add(document.len()))
-        .ok_or_else(|| anyhow!("PDF HTML input exceeds the configured limit"))?;
-    if total_html > MAX_HTML_BYTES {
-        bail!("PDF HTML input exceeds the configured limit")
+        .ok_or(ExportError::RenderedLimit)?;
+    if total_html > html_limit {
+        return Err(ExportError::RenderedLimit.into());
     }
     let _render_guard = RENDER_LOCK
         .lock()
@@ -57,11 +61,18 @@ pub fn render_documents(html: &[String]) -> Result<Vec<Vec<u8>>> {
         .arg(RENDER_SCRIPT)
         .arg(&input_path)
         .arg(&output_dir)
+        .arg(pdf_limit.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| ExportError::PdfUnavailable)?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ExportError::PdfUnavailable.into()
+            } else {
+                anyhow!(error).context("starting PDF renderer")
+            }
+        })?;
     let stderr = child
         .stderr
         .take()
@@ -100,6 +111,12 @@ pub fn render_documents(html: &[String]) -> Result<Vec<Vec<u8>>> {
         {
             return Err(ExportError::PdfUnavailable.into());
         }
+        if stderr
+            .windows(b"RECIPE_SHELF_PDF_LIMIT".len())
+            .any(|chunk| chunk == b"RECIPE_SHELF_PDF_LIMIT")
+        {
+            return Err(ExportError::PdfOutputLimit.into());
+        }
         bail!("PDF rendering failed")
     }
 
@@ -112,9 +129,9 @@ pub fn render_documents(html: &[String]) -> Result<Vec<Vec<u8>>> {
             .len();
         total_pdf_bytes = total_pdf_bytes
             .checked_add(length)
-            .ok_or_else(|| anyhow!("PDF output exceeds the configured limit"))?;
-        if length == 0 || length > MAX_PDF_BYTES || total_pdf_bytes > MAX_PDF_BYTES {
-            bail!("PDF output exceeds the configured limit")
+            .ok_or(ExportError::PdfOutputLimit)?;
+        if total_pdf_bytes > pdf_limit {
+            return Err(ExportError::PdfOutputLimit.into());
         }
         let bytes = fs::read(path).map_err(|_| anyhow!("could not read private PDF output"))?;
         if !bytes.starts_with(b"%PDF-") {
@@ -156,8 +173,23 @@ mod tests {
 
     #[test]
     fn rejects_oversized_html_before_launching_python() {
-        let oversized = vec!["x".repeat(MAX_HTML_BYTES + 1)];
-        assert!(render_documents(&oversized).is_err());
+        let error = render_with_limits(&["hello".to_owned()], 4, 1024).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ExportError>(),
+            Some(ExportError::RenderedLimit)
+        ));
+    }
+
+    #[test]
+    fn rejects_pdf_output_limit_as_an_expected_error() {
+        if !weasyprint_available() {
+            return;
+        }
+        let error = render_with_limits(&["<p>Hello</p>".to_owned()], 1024, 32).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ExportError>(),
+            Some(ExportError::PdfOutputLimit)
+        ));
     }
 
     #[test]

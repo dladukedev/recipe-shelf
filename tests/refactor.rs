@@ -90,7 +90,7 @@ async fn query_contract_preserves_first_values_empty_strings_and_safe_return_url
         &[],
     )
     .await;
-    assert!(text(response).await.contains("folder could not be changed"));
+    assert!(text(response).await.contains("folder could not be removed"));
     for value in [
         "https://example.com/",
         "//example.com/",
@@ -265,7 +265,7 @@ async fn typed_assets_are_hashed_immutable_and_embedded_with_legacy_aliases() {
         .split('"')
         .filter(|part| part.starts_with("/_topcoat/assets/"))
         .collect();
-    assert_eq!(urls.len(), 6);
+    assert_eq!(urls.len(), 7);
     for url in urls {
         let response = send(&router, "GET", url, None, &[]).await;
         assert_eq!(response.status(), 200);
@@ -279,6 +279,9 @@ async fn typed_assets_are_hashed_immutable_and_embedded_with_legacy_aliases() {
     }
     for path in [
         "/assets/site.css",
+        "/assets/graphite.css",
+        "/assets/user.svg",
+        "/assets/menu.js",
         "/assets/theme.js",
         "/assets/app.js",
         "/assets/icon.svg",
@@ -394,9 +397,22 @@ async fn app_favicon_and_manifest_share_the_svg_icon() {
     assert_eq!(icon.status(), 200);
     assert_eq!(icon.headers()["content-type"], "image/svg+xml");
     let svg = text(icon).await;
-    assert!(svg.contains("prefers-color-scheme: dark"));
+    assert!(
+        svg.contains("prefers-color-scheme: light") || svg.contains("prefers-color-scheme: dark"),
+        "the icon should adapt to the preferred color scheme"
+    );
     assert!(!svg.contains("<text"));
-    let response = send(&router, "GET", "/assets/manifest.webmanifest", None, &[]).await;
+    let manifest_url = html
+        .split("<link ")
+        .find(|tag| tag.contains("rel=\"manifest\""))
+        .unwrap()
+        .split("href=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let response = send(&router, "GET", manifest_url, None, &[]).await;
     assert_eq!(response.status(), 200);
     assert_eq!(
         response.headers()["content-type"],

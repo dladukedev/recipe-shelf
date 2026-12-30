@@ -166,6 +166,17 @@ async fn initial_setup_redirect_and_public_browsing_with_local_assets() {
         .await;
     assert!(response.status().is_redirection());
     assert_eq!(response.headers()["location"], "/setup");
+    let response = router
+        .handle(
+            Request::builder()
+                .uri("/setup")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let html = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(!html.contains("Account options"));
     app.setup("admin", "test-password-123").unwrap();
     let response = router
         .handle(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -173,10 +184,15 @@ async fn initial_setup_redirect_and_public_browsing_with_local_assets() {
     assert_eq!(response.status().as_u16(), 200);
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(html.contains(">Login</a>"));
-    assert!(!html.contains("Account options"));
+    assert!(html.contains(">Sign in</a>"));
+    assert!(html.contains("Account options"));
 
-    for path in ["/assets/site.css", "/assets/theme.js"] {
+    for path in [
+        "/assets/graphite.css",
+        "/assets/site.css",
+        "/assets/theme.js",
+        "/assets/menu.js",
+    ] {
         let response = router
             .handle(Request::builder().uri(path).body(Body::empty()).unwrap())
             .await;

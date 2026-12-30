@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 impl App {
-    pub(super) fn issue_session(&self, user: User) -> Result<Login> {
+    pub(crate) fn issue_session(&self, user: User) -> Result<Login> {
         let mut bytes = [0u8; 32];
         OsRng.fill_bytes(&mut bytes);
         let token = hex::encode(bytes);

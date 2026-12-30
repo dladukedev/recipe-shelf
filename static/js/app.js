@@ -50,7 +50,7 @@
     }, {once: true});
   };
   document.querySelectorAll('dialog[data-modal][open]').forEach(dialog => {
-    activateDialog(dialog, document.querySelector(`[data-modal-link="${dialog.id}"]`));
+    activateDialog(dialog, document.getElementById(dialog.dataset.modalOpener));
   });
   let modalRequest;
   const openModalRoute = async link => {
@@ -96,15 +96,11 @@
         if (event.detail === 0) write('recipe-shelf:focus-heading', destination.pathname + destination.search);
       }
     }
-    document.querySelectorAll('[data-menu][open]').forEach(menu => {
-      if (!menu.contains(event.target) || event.target.closest('.menu-options a')) menu.open = false;
-    });
     if (event.target.closest('[data-recipe-link]')) {
       write(listKey(), {scroll: window.scrollY, focus: event.target.closest('[data-recipe-link]').getAttribute('href')});
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') document.querySelectorAll('[data-menu][open]').forEach(menu => { menu.open = false; menu.querySelector('summary').focus(); });
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.target.closest('input,textarea,select,[contenteditable="true"]')) {
       const search = document.getElementById('recipe-search');
       if (search) { event.preventDefault(); search.focus(); }

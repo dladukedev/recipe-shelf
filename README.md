@@ -29,19 +29,19 @@ Run this from the directory containing `compose.yaml`:
 docker compose up -d
 ```
 
-Open the site in your browser and create the initial administrator account. Under **Settings → Folders**, add `/recipes`, then sync to index your collection. Use `/recipes` here even if the directory has a different name on your server; this is its path inside the container.
+Open the site in your browser and create the initial administrator account, then sign in. Under **Settings → Folders**, add `/recipes`, then sync to index your collection. Use `/recipes` here even if the directory has a different name on your server; this is its path inside the container.
 
 Recipe files are mounted read-only. Syncing or removing a folder in Recipe Shelf never changes your source files.
 
 ## Access levels
 
-- **Admin:** All features, including folder syncing, user management, and export templates.
-- **User:** Recipe list and details, recipe exports (including Export all), and basic settings (appearance and password).
-- **None (signed out):** Recipe list and details, with a **Login** button instead of the account menu. Settings and exports require login.
+- **Administrator:** All features, including folder syncing, user management, and export templates.
+- **User:** Recipe list and details, recipe exports (including Export all), and the Account and Appearance settings.
+- **Guest:** Recipe list and details when guest browsing is enabled. Choose **Sign in** from the account menu to access settings and exports.
 
 By default, after initial setup, anyone who can reach the site can browse the recipe collection. Administrators create and manage user accounts under **Settings → User management**.
 
-Administrators can enable **Require Login** under **Settings → User management** to restrict the recipe list and details to signed-in users. It is off by default. Settings and exports always require login.
+Administrators can turn off **Allow guest browsing** under **Settings → User management** to restrict the recipe list and details to signed-in users. Guest browsing is enabled by default. Settings and exports always require signing in.
 
 ## Health checks
 
@@ -53,7 +53,7 @@ curl --fail http://localhost:3000/health
 
 ## Backups
 
-Accounts, settings, export templates, and the recipe index are stored in the `recipe-shelf-data` Docker volume. Back up this volume and your original recipe directory.
+Accounts, settings, export templates, and the recipe index are stored in the `recipe-shelf-data` Docker volume. Back up this volume and your original recipe directory. On first start after upgrading, Recipe Shelf migrates the existing index and keeps IDs for UTF-8 paths. Run **Sync recipes** to rebuild any entries from non-UTF-8 filenames. Those entries may receive new IDs because older versions stored replacement characters in their paths.
 
 ## TOML Format
 
@@ -97,3 +97,7 @@ notes = [
   "Cook time is per batch; allow extra time for baking the full yield.",
 ]
 ```
+
+## Visual tests
+
+Run `cargo visual` to capture the app states at desktop and phone widths. See the [visual test guide](visual/README.md) for browser setup, live previews, and screenshot comparisons.

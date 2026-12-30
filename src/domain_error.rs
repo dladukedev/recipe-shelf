@@ -6,6 +6,7 @@ use std::fmt;
 pub enum DomainError {
     InvalidCredentials,
     InvalidInput(&'static str),
+    InvalidField(&'static str, &'static str),
     Forbidden(&'static str),
     NotFound(&'static str),
     Conflict(&'static str),
@@ -15,7 +16,8 @@ impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidCredentials => f.write_str("invalid username or password"),
-            Self::InvalidInput(message)
+            Self::InvalidField(_, message)
+            | Self::InvalidInput(message)
             | Self::Forbidden(message)
             | Self::NotFound(message)
             | Self::Conflict(message) => f.write_str(message),
@@ -30,7 +32,7 @@ pub(crate) fn account_write_error(error: rusqlite::Error) -> anyhow::Error {
         rusqlite::Error::SqliteFailure(code, _)
             if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
         {
-            DomainError::Conflict("username is already in use").into()
+            DomainError::InvalidField("username-taken", "username is already in use").into()
         }
         _ => error.into(),
     }

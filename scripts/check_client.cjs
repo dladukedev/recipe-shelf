@@ -11,6 +11,7 @@ class Element {
   getAttribute(k) { return this.attrs[k]; }
   hasAttribute(k) { return k in this.attrs; }
   removeAttribute(k) { delete this.attrs[k]; }
+  matches(selector) { return selector === "[data-custom-theme-toggle]" && !!this.dataset.customThemeToggle; }
   setCustomValidity(message) { this.validationMessage = message; }
   remove() { this.removed = true; }
   focus() { this.focused = true; }
@@ -45,9 +46,10 @@ function fixture({drafts, template = false, choice = 'system', storageBlocked = 
       customFields.push(input);
     }
   }
-  doc.documentElement={dataset:{},classList:{add(){}},style:{setProperty(key,value){properties.set(key,value);},removeProperty(key){properties.delete(key);}}};
+  const themeControls = new Element(); themeControls.hidden = true;
+  doc.documentElement={dataset:{themeKey:"recipe-shelf-theme"},classList:{add(){}},style:{setProperty(key,value){properties.set(key,value);},removeProperty(key){properties.delete(key);}}};
   doc.querySelector = selector => ({'[data-template-form]':template?form:null,'.settings-tabs':nav,'[data-custom-theme-toggle]':appearance?customToggle:null,'[data-custom-theme-editor]':appearance?customEditor:null})[selector] || null;
-  doc.querySelectorAll = selector => selector === 'button[data-theme-choice]' ? buttons : selector === '[data-custom-theme-color]' && appearance ? customFields : [];
+  doc.querySelectorAll = selector => selector === 'button[data-theme-choice]' ? buttons : selector === 'input[data-custom-theme-mode][data-custom-theme-color]' && appearance ? customFields : selector === '[data-theme-controls]' && appearance ? [themeControls] : [];
   doc.getElementById = id => ({'template-status':status,'template-preview':preview,'preview-message':message})[id] || null;
   const session = storage(drafts ? {'recipe-shelf:templates:1':JSON.stringify(drafts)} : {});
   const local = storage({'recipe-shelf-theme':choice});
@@ -65,15 +67,16 @@ function fixture({drafts, template = false, choice = 'system', storageBlocked = 
   const exportOutput=new Element(), exportMessage=new Element(), customize=new Element();
   const snack=new Element(), dismiss=new Element();snack.querySelector=()=>dismiss;
   const dialog=new Element();dialog.id='user-dialog';dialog.open=true;
+  dialog.dataset.modalOpener='user-edit-2';
   dialog.showModal=()=>{dialog.open=true;dialog.modalActive=true;};
   dialog.close=()=>{dialog.open=false;dialog.emit('close');};
   const opener=new Element();
   const originalQuery=doc.querySelector;
-  doc.querySelector=selector=>selector==='[data-modal-link="user-dialog"]'?opener:originalQuery(selector);
+  doc.querySelector=selector=>originalQuery(selector);
   const originalAll=doc.querySelectorAll;
   doc.querySelectorAll=selector=>selector==='.format-tabs a'?formatTabs:selector==='[data-snackbar]'?(snackbar?[snack]:[]):selector==='dialog[data-modal][open]'?(modal?[dialog]:[]):originalAll(selector);
   const originalID=doc.getElementById;
-  doc.getElementById=id=>({'template-preview-recipe':recipeChoice,'collection-export':collection?exportForm:null,'export-preview-recipe':collection?exportForm.elements.recipe:null,'export-preview':exportOutput,'export-preview-message':exportMessage,'customize-export-template':customize})[id]||originalID(id);
+  doc.getElementById=id=>({'user-edit-2':opener,'template-preview-recipe':recipeChoice,'collection-export':collection?exportForm:null,'export-preview-recipe':collection?exportForm.elements.recipe:null,'export-preview':exportOutput,'export-preview-message':exportMessage,'customize-export-template':customize})[id]||originalID(id);
   const context=vm.createContext({document:doc,window:win,sessionStorage:session,
     localStorage:storageBlocked?{getItem(){throw Error('blocked');},setItem(){throw Error('blocked');}}:local,
     location:new URL('http://localhost/settings/templates?format=text'), URL, URLSearchParams, AbortController,
@@ -83,7 +86,7 @@ function fixture({drafts, template = false, choice = 'system', storageBlocked = 
     async fetch(url,options){requests.push({url,options});return{ok:true,async json(){return{preview:'<script>shown as text</script>'};}};}
   });
   const run=file=>vm.runInContext(fs.readFileSync(`${root}/static/js/${file}`,'utf8'),context);
-  return {doc,win,session,local,context,properties,customToggle,customEditor,customFields,customReset,media,buttons,editor,status,preview,message,form,reset,discard,requests,templateLink,run,prompts,transitions,recipeChoice,formatTabs,exportForm,exportOutput,customize,snack,dismiss,dialog,opener,
+  return {doc,win,session,local,context,properties,customToggle,customEditor,themeControls,customFields,customReset,media,buttons,editor,status,preview,message,form,reset,discard,requests,templateLink,run,prompts,transitions,recipeChoice,formatTabs,exportForm,exportOutput,customize,snack,dismiss,dialog,opener,
     setConfirm(value){confirmResult=value;},
     clickLink(path){const link=new Element();link.href=new URL(path,'http://localhost').href;link.target='';link.closest=selector=>selector==='a[href]'?link:null;let prevented=false;doc.emit('click',{target:link,button:0,detail:1,preventDefault(){prevented=true;}});return prevented;},
     flushTimers(){const pending=[...timers.values()];timers.clear();pending.forEach(fn=>fn());}};
@@ -91,7 +94,8 @@ function fixture({drafts, template = false, choice = 'system', storageBlocked = 
 (async () => {
   const theme=fixture({choice:'light'});theme.run('theme.js');
   assert.equal(theme.doc.documentElement.dataset.theme,'light');
-  theme.doc.emit('DOMContentLoaded');assert.equal(theme.buttons[0].attrs['aria-pressed'],'true');
+  assert(theme.themeControls.hidden);
+  theme.doc.emit('DOMContentLoaded');assert.equal(theme.buttons[0].attrs['aria-pressed'],'true');assert(!theme.themeControls.hidden);
   theme.doc.emit('click',{target:{closest(){return theme.buttons[1];}}});
   assert.equal(theme.doc.documentElement.dataset.theme,'dark');
   assert.equal(theme.local['recipe-shelf-theme'],'dark');
@@ -116,27 +120,30 @@ function fixture({drafts, template = false, choice = 'system', storageBlocked = 
   const invalid=editColor('light','foreground','invalid');
   assert.equal(invalid.attrs['aria-invalid'],'true');
   assert.equal(custom.properties.get('--foreground'),'#334455','invalid input leaves the last valid color in place');
-  assert(!custom.local['recipe-shelf-custom-theme'].includes('invalid'));
+  assert(!custom.local['recipe-shelf-theme-custom'].includes('invalid'));
   custom.doc.emit('click',{target:{closest(){return custom.buttons[1];}}});
   assert.equal(custom.properties.get('--accent'),'#aabbcc');
   assert(!custom.properties.has('--foreground'));
-  const savedColors=custom.local['recipe-shelf-custom-theme'];
+  const savedColors=custom.local['recipe-shelf-theme-custom'];
   const reload=fixture({choice:'dark',customTheme:savedColors,appearance:false});reload.run('theme.js');
   assert.equal(reload.properties.get('--accent'),'#aabbcc','custom colors apply on other pages before DOMContentLoaded');
   custom.customToggle.checked=false;custom.doc.emit('change',{target:custom.customToggle});
   assert(custom.customEditor.hidden);assert.equal(custom.properties.size,0);
-  assert.equal(JSON.parse(custom.local['recipe-shelf-custom-theme']).dark.accent,'#aabbcc','disabling preserves colors');
+  assert.equal(JSON.parse(custom.local['recipe-shelf-theme-custom']).dark.accent,'#aabbcc','disabling preserves colors');
   custom.customToggle.checked=true;custom.doc.emit('change',{target:custom.customToggle});
   assert.equal(custom.properties.get('--accent'),'#aabbcc');
   custom.doc.emit('click',{target:{closest(selector){return selector==='[data-custom-theme-reset]'?custom.customReset:null;}}});
   assert.equal(custom.properties.size,0);assert(!custom.customEditor.hidden);
   assert(custom.customFields.every(input=>input.value===input.defaultValue));
-  reload.win.emit('storage',{key:'recipe-shelf-custom-theme',newValue:JSON.stringify({enabled:true,light:{foreground:'#102030'},dark:{accent:'#fedcba',background:'url(evil)'}})});
+  reload.local['recipe-shelf-theme-custom'] = JSON.stringify({enabled:true,light:{foreground:'#102030'},dark:{accent:'#fedcba',background:'url(evil)'}});
+  reload.win.emit('storage',{key:'recipe-shelf-theme-custom'});
   assert.equal(reload.properties.get('--accent'),'#fedcba');assert(!reload.properties.has('--background'));
-  reload.win.emit('storage',{key:'recipe-shelf-theme',newValue:'system'});
+  reload.local['recipe-shelf-theme'] = 'system';
+  reload.win.emit('storage',{key:'recipe-shelf-theme'});
   reload.media.matches=false;reload.media.emit('change');
   assert.equal(reload.properties.get('--foreground'),'#102030');
-  reload.win.emit('storage',{key:null,newValue:null});assert.equal(reload.properties.size,0);
+  reload.local.removeItem('recipe-shelf-theme-custom');
+  reload.win.emit('storage',{key:null});assert.equal(reload.properties.size,0);
   const corrupt=fixture({customTheme:'broken json'});corrupt.run('theme.js');assert.equal(corrupt.properties.size,0);
   blocked.customToggle.checked=true;blocked.doc.emit('change',{target:blocked.customToggle});assert(!blocked.customEditor.hidden);
 

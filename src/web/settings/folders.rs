@@ -7,6 +7,8 @@ pub(in crate::web) async fn folders_settings(cx: &Cx) -> topcoat::Result<impl Vi
     let folders = db(cx, move |a| a.folders(&actor))
         .await
         .map_err(server_error)?;
+    let feedback = &topcoat::router::query_params::<FeedbackQuery>(cx)?.fields.0;
+    let invalid_path = feedback.error.as_deref() == Some("folder-path");
     Ok(view! {
         cx =>
         settings_frame(
@@ -51,31 +53,24 @@ pub(in crate::web) async fn folders_settings(cx: &Cx) -> topcoat::Result<impl Vi
                                             }
                                         </ul>
                                     } else {
-                                        <p class="sync-success">"Sync complete"</p>
+                                        <p class="muted">"Sync complete"</p>
                                     }
                                 } else {
                                     <p class="muted">"Not synced yet"</p>
                                 }
                             </div>
-                            <form
-                                method="post"
-                                action=(href!(crate::web::settings::folders::remove_folder))
-                                data-confirm="Remove this folder and its recipes from the shelf? Source files will be kept."
-                            >
-                                csrf_field()
-                                <input
-                                    type="hidden"
-                                    name="id"
-                                    value=(folder.id.to_string())
-                                />
-                                <button
-                                    class="button button-secondary danger"
-                                    type="submit"
-                                    aria-label=(format!("Remove {}", folder.path))
-                                >
-                                    "Remove"
-                                </button>
-                            </form>
+                            <details class="confirm-action">
+                                <summary class="button button-danger" aria-label=(format!("Remove {}", folder.path))>"Remove"</summary>
+                                <form method="post" action=(href!(remove_folder))>
+                                    csrf_field()
+                                    <input type="hidden" name="id" value=(folder.id.to_string()) />
+                                    <p>"Remove this folder and its recipes from the shelf? Source files will be kept."</p>
+                                    <button class="button button-danger" type="submit"
+                                        aria-label=(format!("Confirm removal of {}", folder.path))>
+                                        "Confirm removal"
+                                    </button>
+                                </form>
+                            </details>
                         </li>
                     }
                 </ul>
@@ -85,15 +80,18 @@ pub(in crate::web) async fn folders_settings(cx: &Cx) -> topcoat::Result<impl Vi
                     class="inline-form"
                 >
                     csrf_field()
-                    <label class="sr-only" for="folder-path">
-                        "Mounted folder path"
-                    </label>
-                    <input
-                        id="folder-path"
-                        name="path"
-                        required=(true)
-                        placeholder="/recipes/new-folder"
-                    />
+                    <div class="field">
+                        <label for="folder-path">"Mounted folder path"</label>
+                        <input class="control" id="folder-path" name="path" required=(true)
+                            placeholder="/recipes/new-folder"
+                            aria-invalid=(invalid_path.to_string())
+                            aria-describedby=(if invalid_path { "folder-path-error" } else { "" }) />
+                        if invalid_path {
+                            <p id="folder-path-error" class="field-error" role="alert">
+                                "Enter an existing directory path that does not overlap a connected folder."
+                            </p>
+                        }
+                    </div>
                     <button class="button button-secondary" type="submit">
                         "Add folder"
                     </button>
@@ -130,14 +128,14 @@ pub(in crate::web) async fn add_folder(
     if !accepted(db(cx, move |a| a.add_folder(&user, &path)).await)? {
         return Err(see_other(
             href!(crate::web::settings::folders::folders_settings)
-                .query([("error", "folder")])
+                .query([("error", "folder-path")])
                 .resolve(cx),
         )
         .into());
     }
     Err(see_other(
         href!(crate::web::settings::folders::folders_settings)
-            .query([("saved", "1")])
+            .query([("saved", "folder-added")])
             .resolve(cx),
     )
     .into())
@@ -162,7 +160,7 @@ pub(in crate::web) async fn remove_folder(
     match accepted(db(cx, move |a| a.remove_folder(&actor, form.id)).await)? {
         true => Err(see_other(
             href!(crate::web::settings::folders::folders_settings)
-                .query([("saved", "1")])
+                .query([("saved", "folder-removed")])
                 .resolve(cx),
         )
         .into()),

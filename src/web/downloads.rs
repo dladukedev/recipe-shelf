@@ -3,23 +3,34 @@ use super::*;
 pub(super) fn export_error_response(error: anyhow::Error) -> Response {
     let (status, message, retry_after) = match error.downcast_ref::<ExportError>() {
         Some(ExportError::RecipeNotFound) => {
-            (http::StatusCode::NOT_FOUND, "Recipe not found.", false)
+            (http::StatusCode::NOT_FOUND, error.to_string(), false)
         }
-        Some(ExportError::InvalidFormat) => (
-            http::StatusCode::BAD_REQUEST,
-            "Choose text, markdown, or pdf.",
-            false,
-        ),
+        Some(ExportError::InvalidFormat) => {
+            (http::StatusCode::BAD_REQUEST, error.to_string(), false)
+        }
         Some(ExportError::PdfUnavailable) => (
             http::StatusCode::SERVICE_UNAVAILABLE,
-            "PDF generation is unavailable. Ask an administrator to install WeasyPrint or rebuild the supplied container.",
+            error.to_string(),
             true,
         ),
-        None => (
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Export could not be generated.",
+        Some(
+            ExportError::CollectionLimit
+            | ExportError::ArchiveLimit
+            | ExportError::RenderedLimit
+            | ExportError::PdfOutputLimit,
+        ) => (
+            http::StatusCode::UNPROCESSABLE_ENTITY,
+            error.to_string(),
             false,
         ),
+        None => {
+            eprintln!("export failed: {error:#}");
+            (
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Export could not be generated.".to_owned(),
+                false,
+            )
+        }
     };
     let mut response = Response::new(Body::from(message));
     *response.status_mut() = status;

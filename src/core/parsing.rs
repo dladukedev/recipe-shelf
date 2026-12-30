@@ -97,15 +97,18 @@ fn parse_duration_minutes(value: &str) -> Result<Option<u64>> {
     Ok(Some(total))
 }
 
-pub(super) fn read_recipe(path: &Path) -> Result<(RecipeData, String)> {
+pub(super) fn read_recipe(path: &Path) -> Result<String> {
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_RECIPE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RECIPE_BYTES {
         bail!("file exceeds 1 MiB")
     };
-    let raw = String::from_utf8(bytes).context("recipe file is not valid UTF-8")?;
-    let value: toml::Value = toml::from_str(&raw)?;
+    String::from_utf8(bytes).context("recipe file is not valid UTF-8")
+}
+
+pub(super) fn parse_recipe(raw: &str) -> Result<RecipeData> {
+    let value: toml::Value = toml::from_str(raw)?;
     let title = value
         .get("title")
         .and_then(toml::Value::as_str)
@@ -114,5 +117,5 @@ pub(super) fn read_recipe(path: &Path) -> Result<(RecipeData, String)> {
         .to_owned();
     let mut data: RecipeData = value.try_into()?;
     data.title = title;
-    Ok((data, raw))
+    Ok(data)
 }

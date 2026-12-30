@@ -50,6 +50,7 @@ pub(in crate::web) async fn templates_settings(cx: &Cx) -> topcoat::Result<impl 
                                         ),
                                     ],
                                 ))
+                                class="button"
                                 aria-current=(if key == format { "page" } else { "false" })
                             >
                                 (label)
@@ -84,6 +85,7 @@ pub(in crate::web) async fn templates_settings(cx: &Cx) -> topcoat::Result<impl 
                             })
                         </label>
                         <textarea
+                            class="control"
                             id="template-source"
                             name="source"
                             rows="19"
@@ -132,6 +134,7 @@ pub(in crate::web) async fn templates_settings(cx: &Cx) -> topcoat::Result<impl 
                                 "Preview recipe"
                             </label>
                             <select
+                                class="control"
                                 id="template-preview-recipe"
                                 data-default-recipe=(recipes
                                     .first()
@@ -221,10 +224,9 @@ pub(in crate::web) fn template_error_page<'a>(
         Child::new(view! {
             cx =>
             (topcoat::router::StatusCode::BAD_REQUEST)
-            <section class="narrow-card template-error">
-                <p class="eyebrow">"Template not saved"</p>
+            <section class="panel narrow-card template-error">
                 <h1>"Fix this template"</h1>
-                <p class="notice notice-error" role="alert">(message)</p>
+                <p class="notice notice-error" id="template-error" role="alert">(message)</p>
                 <p class="muted">
                     "Your edited text is still here. The saved template remains unchanged until this version validates."
                 </p>
@@ -239,8 +241,11 @@ pub(in crate::web) fn template_error_page<'a>(
                     <input type="hidden" name="format" value=(format.clone()) />
                     <label for="template-source">"Edited template"</label>
                     <textarea
-                        id="template-source"
+                        class="control"
+                            id="template-source"
                         name="source"
+                        aria-invalid="true"
+                        aria-describedby="template-error"
                         data-saved-source=(saved_source.as_str())
                         rows="14"
                         spellcheck="false"
@@ -260,6 +265,7 @@ pub(in crate::web) fn template_error_page<'a>(
                 <details class="template-help">
                     <summary>"Previously saved version"</summary>
                     <textarea
+                        class="control"
                         readonly=(true)
                         rows="10"
                         aria-label="Previously saved template"
@@ -268,7 +274,7 @@ pub(in crate::web) fn template_error_page<'a>(
                     </textarea>
                 </details>
                 <a
-                    class="back-link"
+                    class="text-link"
                     href=(href!(crate::web::settings::templates::templates_settings))
                 >
                     "← Templates"

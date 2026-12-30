@@ -112,6 +112,7 @@ pub(super) struct FeedbackQuery {
 pub(super) struct Selection {
     pub format: String,
     pub edit: Option<String>,
+    pub delete: Option<String>,
     pub from: String,
     pub recipe: Option<String>,
     pub add: Option<String>,

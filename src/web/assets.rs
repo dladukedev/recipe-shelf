@@ -7,6 +7,9 @@ use topcoat::asset::{Asset, AssetConfig, Manifest, ManifestEntry, asset};
 
 pub(super) const STYLESHEET: Asset = asset!("static/css/site.css");
 pub(super) const THEME: Asset = asset!("static/js/theme.js");
+pub(super) const GRAPHITE: Asset = asset!("static/css/graphite.css");
+pub(super) const USER_ICON: Asset = asset!("static/user.svg");
+pub(super) const MENU: Asset = asset!("static/js/menu.js");
 pub(super) const CLIENT: Asset = asset!("static/js/app.js");
 pub(super) const ICON: Asset = asset!("static/icon.svg");
 pub(super) const WEB_MANIFEST: Asset = asset!("static/manifest.webmanifest");
@@ -33,6 +36,24 @@ impl EmbeddedAssets {
                 "site.css",
                 include_str!("../../static/css/site.css"),
                 "text/css; charset=utf-8",
+            ),
+            (
+                GRAPHITE,
+                "graphite.css",
+                include_str!("../../static/css/graphite.css"),
+                "text/css; charset=utf-8",
+            ),
+            (
+                USER_ICON,
+                "user.svg",
+                include_str!("../../static/user.svg"),
+                "image/svg+xml",
+            ),
+            (
+                MENU,
+                "menu.js",
+                include_str!("../../static/js/menu.js"),
+                "text/javascript; charset=utf-8",
             ),
             (
                 THEME,

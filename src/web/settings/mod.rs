@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod appearance;
 pub(super) mod basic;
 pub(super) mod folders;
 mod frame;

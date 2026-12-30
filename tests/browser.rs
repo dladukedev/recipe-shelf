@@ -82,7 +82,7 @@ async fn browser_setup_admin_sync_reader_permissions_and_csrf() {
         .await;
     assert_eq!(status, 403);
     assert!(app.needs_setup().unwrap());
-    let (status, html, _) = browser
+    let (status, html, location) = browser
         .send(
             &router,
             "POST",
@@ -94,7 +94,13 @@ async fn browser_setup_admin_sync_reader_permissions_and_csrf() {
             ],
         )
         .await;
-    assert!(status == 200 || (300..400).contains(&status), "{html}");
+    assert_eq!(status, 303, "{html}");
+    assert_eq!(location.as_deref(), Some("/"));
+    assert!(
+        app.authenticate(&browser.cookies["recipe_session"])
+            .unwrap()
+            .is_some()
+    );
     assert!(!app.needs_setup().unwrap());
     let (status, _, location) = browser
         .send(
@@ -136,10 +142,20 @@ async fn browser_setup_admin_sync_reader_permissions_and_csrf() {
     assert_eq!(status, 200, "{settings}");
     assert!(settings.contains("/settings/folders"));
     assert!(settings.contains("/settings/users"));
-    assert!(settings.contains("Custom Theme"));
+    assert!(settings.contains("/settings/appearance"));
+    let (status, settings, _) = browser
+        .send(&router, "GET", "/settings/appearance", &[])
+        .await;
+    assert_eq!(status, 200);
+    assert!(settings.contains("Use custom colors"));
+    assert!(settings.contains("aria-describedby=\"custom-theme-format\""));
+    assert!(settings.split('<').any(|tag| tag.starts_with("div ")
+        && tag.contains("data-theme-controls")
+        && tag.contains("hidden")));
+    assert!(settings.contains("<noscript>"));
     assert!(settings.contains("data-custom-theme-toggle"));
-    assert!(settings.contains("Light theme"));
-    assert!(settings.contains("Dark theme"));
+    assert!(settings.contains("Light palette"));
+    assert!(settings.contains("Dark palette"));
     assert_eq!(
         settings.matches("data-custom-theme-mode=\"light\"").count(),
         8
@@ -368,7 +384,7 @@ async fn graphite_browsing_filters_sorts_and_preserves_return_urls() {
     let (_, html, _) = browser.send(&router, "GET", "/?category=Baking", &[]).await;
     assert!(html.contains("Cake"));
     assert!(!html.contains("Apple soup"));
-    assert!(html.contains("Export all"));
+    assert!(html.contains("Export recipes"));
     assert!(html.contains("id=\"recipe-sort\""));
     let id = app.recipes("Apple soup", 1, 0).unwrap()[0].id;
     let (_, html, _) = browser
@@ -485,7 +501,7 @@ async fn graphite_user_management_and_password_changes_enforce_permissions() {
             .await
             .2
             .unwrap()
-            .contains("error=user")
+            .contains("error=delete-user")
     );
     assert_eq!(app.users(&admin).unwrap().len(), 2);
     let fields = [("csrf", csrf.as_str()), ("id", id.as_str())];
@@ -505,10 +521,10 @@ async fn graphite_user_management_and_password_changes_enforce_permissions() {
     let session = member.cookies["recipe_session"].clone();
     let (_, html, _) = member.send(&router, "GET", "/settings", &[]).await;
     assert!(html.contains("/settings/password"));
-    assert!(!html.contains("Settings sections"));
+    assert!(html.contains("Settings sections"));
     for (current, confirmation, error) in [
         ("member-password-123", "mismatch", "password-match"),
-        ("incorrect", "new-password-123", "password"),
+        ("incorrect", "new-password-123", "current-password"),
     ] {
         let (_, html, location) = member
             .send(
@@ -754,13 +770,10 @@ fn user_edits_are_atomic_and_role_changes_revoke_sessions() {
 }
 
 fn dialog_open(html: &str, id: &str) -> bool {
-    html.split(&format!("<dialog id=\"{id}\""))
-        .nth(1)
-        .unwrap()
-        .split('>')
-        .next()
-        .unwrap()
-        .contains(" open")
+    html.split("<dialog")
+        .skip(1)
+        .filter_map(|dialog| dialog.split('>').next())
+        .any(|tag| tag.contains(&format!("id=\"{id}\"")) && tag.contains(" open"))
 }
 
 #[tokio::test]
@@ -804,7 +817,7 @@ async fn compact_pages_keep_actions_in_header_modals_and_snackbars() {
         "detail timing remains available"
     );
     let (_, html, _) = browser.send(&router, "GET", "/settings?saved=1", &[]).await;
-    assert!(html.contains(" - Settings"));
+    assert!(html.contains(" · Settings"));
     assert!(!html.contains("page-intro"));
     assert!(!html.contains("Back to Recipes"));
     assert!(html.contains("data-snackbar"));
@@ -1012,29 +1025,32 @@ async fn require_login_is_persistent_admin_only_and_controls_recipe_access() {
     );
     let mut guest = Browser::default();
     let (_, html, _) = owner.send(&router, "GET", "/settings/users", &[]).await;
-    assert!(html.contains("Require Login"));
-    assert!(html.contains("name=\"require_login\""));
+    assert!(html.contains("Allow guest access"));
+    assert!(html.contains("name=\"allow_guests\""));
     let csrf = owner.cookies["recipe_csrf"].clone();
     let (status, _, _) = owner
         .send(
             &router,
             "POST",
             "/settings/users/access",
-            &[("csrf", "invalid"), ("require_login", "true")],
+            &[("csrf", "invalid"), ("allow_guests", "true")],
         )
         .await;
     assert_eq!(status, 403);
     assert!(!app.require_login().unwrap());
     for required in [true, false] {
         let mut fields = vec![("csrf", csrf.as_str())];
-        if required {
-            fields.push(("require_login", "true"));
+        if !required {
+            fields.push(("allow_guests", "true"));
         }
         let (status, _, location) = owner
             .send(&router, "POST", "/settings/users/access", &fields)
             .await;
         assert!((300..400).contains(&status));
-        assert_eq!(location.as_deref(), Some("/settings/users?saved=1"));
+        assert_eq!(
+            location.as_deref(),
+            Some("/settings/users?saved=guest-access")
+        );
         assert_eq!(app.require_login().unwrap(), required);
         assert_eq!(
             App::open(&db_path).unwrap().require_login().unwrap(),
@@ -1042,13 +1058,13 @@ async fn require_login_is_persistent_admin_only_and_controls_recipe_access() {
         );
         let (_, html, _) = owner.send(&router, "GET", "/settings/users", &[]).await;
         let input = html
-            .split("id=\"require-login\"")
+            .split("id=\"allow-guests\"")
             .nth(1)
             .unwrap()
             .split('>')
             .next()
             .unwrap();
-        assert_eq!(input.contains("checked"), required);
+        assert_eq!(input.contains("checked"), !required);
         for path in ["/", "/?q=Bread", detail.as_str()] {
             let (status, html, location) = guest.send(&router, "GET", path, &[]).await;
             if required {
@@ -1058,7 +1074,7 @@ async fn require_login_is_persistent_admin_only_and_controls_recipe_access() {
             } else {
                 assert_eq!(status, 200);
                 assert!(html.contains("Bread"));
-                assert!(html.contains(">Login</a>"));
+                assert!(html.contains(">Sign in</a>"));
             }
             assert_eq!(reader.send(&router, "GET", path, &[]).await.0, 200);
             assert_eq!(owner.send(&router, "GET", path, &[]).await.0, 200);
@@ -1073,7 +1089,7 @@ async fn require_login_is_persistent_admin_only_and_controls_recipe_access() {
                     "/settings/users/access",
                     &[
                         ("csrf", csrf.as_str()),
-                        ("require_login", if required { "false" } else { "true" }),
+                        ("allow_guests", if required { "true" } else { "false" }),
                     ],
                 )
                 .await;
@@ -1125,8 +1141,8 @@ async fn three_access_levels_control_browsing_exports_and_settings() {
             let (status, html, _) = browser.send(&router, "GET", path, &[]).await;
             assert_eq!(status, 200, "{role} {path}: {html}");
             assert!(html.contains("Bread"));
-            assert_eq!(html.contains(">Login</a>"), role == "None");
-            assert_eq!(html.contains("Account options"), role != "None");
+            assert_eq!(html.contains(">Sign in</a>"), role == "None");
+            assert!(html.contains("Account options"));
             if path == detail {
                 assert_eq!(html.contains("Export this recipe"), role != "None");
             }
@@ -1203,6 +1219,120 @@ async fn three_access_levels_control_browsing_exports_and_settings() {
         .insert("recipe_session".into(), "expired-session".into());
     let (status, html, _) = stale.send(&router, "GET", &detail, &[]).await;
     assert_eq!(status, 200);
-    assert!(html.contains(">Login</a>"));
+    assert!(html.contains(">Sign in</a>"));
     assert!(!html.contains("Export this recipe"));
+}
+
+#[tokio::test]
+async fn browser_redirects_stale_pages_to_existing_results_and_keeps_the_query() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = App::open(&directory.path().join("app.sqlite")).unwrap();
+    let admin = app.setup("admin", "test-password-123").unwrap();
+    let root = directory.path().join("recipes");
+    std::fs::create_dir(&root).unwrap();
+    for number in 1..=12 {
+        std::fs::write(
+            root.join(format!("{number}.toml")),
+            format!(
+                "title='Dish {number:02}'\ncategories=['Soup','soup','Soup']\ntotal_time={number}"
+            ),
+        )
+        .unwrap();
+    }
+    app.add_folder(&admin, root.to_str().unwrap()).unwrap();
+    app.sync(&admin).unwrap();
+    let router = web::router(app.clone());
+    let mut browser = Browser::default();
+    let (status, _, location) = browser
+        .send(
+            &router,
+            "GET",
+            "/?q=Dish&category=Soup&sort=time&limit=10&offset=100",
+            &[],
+        )
+        .await;
+    assert!((300..400).contains(&status));
+    let location = location.unwrap();
+    assert_eq!(
+        location,
+        "/?q=Dish&category=Soup&sort=time&limit=10&offset=10"
+    );
+    let (status, html, _) = browser.send(&router, "GET", &location, &[]).await;
+    assert_eq!(status, 200);
+    assert!(html.contains("Dish 11") && html.contains("Dish 12"));
+    assert!(!html.contains("Dish 10"));
+    assert!(html.contains("class=\"catalog-list\""));
+    assert_eq!(
+        html.matches("value=\"Soup\" aria-pressed=\"true\"").count(),
+        1
+    );
+    assert!(html.contains("aria-label=\"Categories\""));
+    assert!(html.contains("data-menu"));
+    assert!(html.contains(">Sign in</a>"));
+
+    for item in std::fs::read_dir(&root).unwrap() {
+        std::fs::remove_file(item.unwrap().path()).unwrap();
+    }
+    app.sync(&admin).unwrap();
+    let (status, _, location) = browser
+        .send(&router, "GET", "/?limit=10&offset=100", &[])
+        .await;
+    assert!((300..400).contains(&status));
+    let (status, html, _) = browser.send(&router, "GET", &location.unwrap(), &[]).await;
+    assert_eq!(status, 200);
+    assert!(html.contains("No recipes yet"));
+    assert!(!html.contains("Previous"));
+}
+
+#[tokio::test]
+async fn native_user_and_folder_confirmation_reveals_a_distinct_final_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = App::open(&directory.path().join("app.sqlite")).unwrap();
+    let admin = app.setup("admin", "test-password-123").unwrap();
+    let member = app
+        .create_user(&admin, "member", "test-password-456", false)
+        .unwrap();
+    let root = directory.path().join("recipes");
+    std::fs::create_dir(&root).unwrap();
+    let folder = app.add_folder(&admin, root.to_str().unwrap()).unwrap();
+    let router = web::router(app.clone());
+    let mut browser = signed_in(&app, "admin", "test-password-123");
+    let (_, html, _) = browser.send(&router, "GET", "/settings/users", &[]).await;
+    assert!(html.contains("Edit member") && html.contains("Delete member"));
+    assert!(!html.contains("Delete admin"));
+    assert!(!html.contains("delete-user-title"));
+    let confirmation = format!("/settings/users?delete={}", member.id);
+    let (status, html, _) = browser.send(&router, "GET", &confirmation, &[]).await;
+    assert_eq!(status, 200);
+    assert!(dialog_open(&html, "delete-user-dialog"));
+    assert!(html.contains("will lose access to Recipe Shelf"));
+    let self_delete = format!("/settings/users?delete={}", admin.id);
+    let (status, _, _) = browser.send(&router, "GET", &self_delete, &[]).await;
+    assert_eq!(status, 403);
+    assert!(
+        app.users(&admin)
+            .unwrap()
+            .iter()
+            .any(|user| user.id == member.id)
+    );
+    let (_, html, _) = browser.send(&router, "GET", "/settings/folders", &[]).await;
+    assert!(html.contains("<details class=\"confirm-action\"><summary"));
+    assert!(html.contains("Confirm removal"));
+    assert_eq!(app.folders(&admin).unwrap()[0].id, folder.id);
+
+    let (_, html, _) = browser
+        .send(&router, "GET", "/settings/folders?error=folder-path", &[])
+        .await;
+    assert!(html.contains("id=\"folder-path-error\""));
+    assert!(html.contains("aria-invalid=\"true\" aria-describedby=\"folder-path-error\""));
+    let (_, html, _) = browser
+        .send(
+            &router,
+            "GET",
+            &format!("/settings/users?edit={}&error=username-taken", member.id),
+            &[],
+        )
+        .await;
+    assert!(html.contains(&format!("data-modal-opener=\"user-edit-{}\"", member.id)));
+    assert!(html.contains("aria-invalid=\"true\" aria-describedby=\"user-name-error\""));
 }

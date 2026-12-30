@@ -1,0 +1,2 @@
+[alias]
+visual = ["run", "--locked", "--example", "visual", "--"]

@@ -8,6 +8,7 @@ use crate::{
     mustache,
 };
 
+const MAX_RENDERED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -15,6 +16,10 @@ pub enum ExportError {
     InvalidFormat,
     RecipeNotFound,
     PdfUnavailable,
+    CollectionLimit,
+    RenderedLimit,
+    ArchiveLimit,
+    PdfOutputLimit,
 }
 
 impl fmt::Display for ExportError {
@@ -22,6 +27,10 @@ impl fmt::Display for ExportError {
         f.write_str(match self {
             Self::InvalidFormat => "Choose text, markdown, or pdf.",
             Self::RecipeNotFound => "Recipe not found.",
+            Self::CollectionLimit => "The collection exceeds the recipe count limit for a ZIP archive. Download recipes individually.",
+            Self::RenderedLimit => "The rendered documents exceed the export size limit. Download recipes individually or shorten the export template.",
+            Self::ArchiveLimit => "The ZIP archive exceeds the export size limit. Download recipes individually.",
+            Self::PdfOutputLimit => "The generated PDF data exceeds the output size limit. Download recipes individually or choose a text format.",
             Self::PdfUnavailable => "PDF rendering is unavailable. Install WeasyPrint for the server's Python interpreter, or use the supplied container image.",
         })
     }
@@ -171,11 +180,21 @@ fn filename(recipe: &Recipe, format: Format) -> String {
     )
 }
 
+fn render_recipe(template: &str, recipe: &Recipe) -> Result<String> {
+    mustache::render(template, &recipe_context(recipe)?).map_err(|error| {
+        if error.is::<mustache::RenderLimit>() {
+            ExportError::RenderedLimit.into()
+        } else {
+            error
+        }
+    })
+}
+
 pub fn export_one(app: &App, id: i64, format: &str) -> Result<ExportFile> {
     let format = Format::parse(format)?;
     let recipe = app.recipe(id)?.ok_or(ExportError::RecipeNotFound)?;
     let templates = app.export_templates()?;
-    let rendered = mustache::render(format.template(&templates), &recipe_context(&recipe)?)?;
+    let rendered = render_recipe(format.template(&templates), &recipe)?;
     let bytes = match format {
         Format::Pdf => crate::pdf::render_documents(&[rendered])?
             .into_iter()
@@ -191,21 +210,34 @@ pub fn export_one(app: &App, id: i64, format: &str) -> Result<ExportFile> {
 }
 
 pub fn export_all(app: &App, format: &str) -> Result<ExportFile> {
+    export_collection(
+        app,
+        format,
+        u16::MAX.into(),
+        MAX_RENDERED_BYTES,
+        MAX_EXPORT_BYTES,
+    )
+}
+
+fn export_collection(
+    app: &App,
+    format: &str,
+    recipe_limit: i64,
+    rendered_limit: usize,
+    archive_limit: usize,
+) -> Result<ExportFile> {
     let format = Format::parse(format)?;
     let templates = app.export_templates()?;
-    let recipes = app.export_recipes()?;
-    if recipes.len() > u16::MAX as usize {
-        bail!("Too many recipes for a single ZIP export.");
-    }
+    let recipes = app.export_recipes_limited(recipe_limit)?;
     let mut rendered = Vec::with_capacity(recipes.len());
     let mut size = 0usize;
     for recipe in &recipes {
-        let document = mustache::render(format.template(&templates), &recipe_context(recipe)?)?;
+        let document = render_recipe(format.template(&templates), recipe)?;
         size = size
             .checked_add(document.len())
-            .context("Export size overflow")?;
-        if size > 64 * 1024 * 1024 {
-            bail!("Export exceeds the 64 MiB rendered document limit.");
+            .ok_or(ExportError::RenderedLimit)?;
+        if size > rendered_limit {
+            return Err(ExportError::RenderedLimit.into());
         }
         rendered.push(document);
     }
@@ -224,16 +256,16 @@ pub fn export_all(app: &App, format: &str) -> Result<ExportFile> {
     Ok(ExportFile {
         filename: format!("recipes-{}.zip", format.extension()),
         content_type: "application/zip",
-        bytes: zip_archive(&entries)?,
+        bytes: zip_archive(&entries, archive_limit)?,
     })
 }
 
 // ZIP's uncompressed storage method keeps exports portable and avoids a runtime
 // archiver. Names are generated internally and contain only ASCII letters,
 // digits, hyphens, and the extension; IDs prevent duplicate titles colliding.
-fn zip_archive(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+fn zip_archive(entries: &[(String, Vec<u8>)], archive_limit: usize) -> Result<Vec<u8>> {
     if entries.len() > u16::MAX as usize {
-        bail!("Too many ZIP entries.");
+        return Err(ExportError::CollectionLimit.into());
     }
     let mut output = Vec::new();
     let mut directory = Vec::new();
@@ -242,9 +274,9 @@ fn zip_archive(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
             .len()
             .saturating_add(contents.len())
             .saturating_add(name.len() + 30)
-            > MAX_EXPORT_BYTES
+            > archive_limit
         {
-            bail!("Export exceeds the 128 MiB archive limit.");
+            return Err(ExportError::ArchiveLimit.into());
         }
         let offset = u32::try_from(output.len())?;
         let length = u32::try_from(contents.len())?;
@@ -280,8 +312,8 @@ fn zip_archive(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     }
     let directory_offset = u32::try_from(output.len())?;
     let directory_size = u32::try_from(directory.len())?;
-    if output.len().saturating_add(directory.len() + 22) > MAX_EXPORT_BYTES {
-        bail!("Export exceeds the 128 MiB archive limit.");
+    if output.len().saturating_add(directory.len() + 22) > archive_limit {
+        return Err(ExportError::ArchiveLimit.into());
     }
     output.extend_from_slice(&directory);
     output.extend_from_slice(&0x06054b50u32.to_le_bytes());
@@ -293,4 +325,38 @@ fn zip_archive(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     }
     output.extend_from_slice(&0u16.to_le_bytes());
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_preflights_count_rendered_size_and_archive_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = App::open(&directory.path().join("app.sqlite")).unwrap();
+        let admin = app.setup("admin", "test-password-123").unwrap();
+        let root = directory.path().join("recipes");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("dish.toml"), "title = 'Dish'").unwrap();
+        app.add_folder(&admin, root.to_str().unwrap()).unwrap();
+        app.sync(&admin).unwrap();
+        for (count, rendered, archive, expected) in [
+            (0, 4096, 4096, ExportError::CollectionLimit),
+            (1, 0, 4096, ExportError::RenderedLimit),
+            (1, 4096, 0, ExportError::ArchiveLimit),
+        ] {
+            let error = export_collection(&app, "text", count, rendered, archive)
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), expected.to_string());
+            assert!(error.is::<ExportError>());
+        }
+        assert!(
+            export_collection(&app, "text", 1, 4096, 4096)
+                .unwrap()
+                .bytes
+                .starts_with(b"PK")
+        );
+    }
 }

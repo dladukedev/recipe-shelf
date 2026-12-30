@@ -105,24 +105,49 @@ fn recipe_times_read_legacy_strings_and_new_integer_minutes() {
         "title = \"Times\"\nprep_time = 100\ncook_time = \"PT1H40M\"\ntotal_time = \"\"\n",
     )
     .unwrap();
-    let (data, _) = read_recipe(&path).unwrap();
+    let data = super::parsing::parse_recipe(&read_recipe(&path).unwrap()).unwrap();
     assert_eq!(data.prep_time, Some(100));
     assert_eq!(data.cook_time, Some(100));
     assert_eq!(data.total_time, None);
 }
 #[test]
 fn cached_legacy_recipe_json_remains_readable_before_sync() {
-    let (_d, a, _) = app();
-    let db = a.conn().unwrap();
-    db.execute("INSERT INTO folders(path) VALUES('/cached')", [])
-        .unwrap();
-    let folder_id = db.last_insert_rowid();
-    db.execute(
-            "INSERT INTO recipes(folder_id,path,title,raw_toml,data_json) VALUES(?1,'/cached/old.toml','Old','title = \"Old\"',?2)",
-            params![folder_id, r#"{"title":"Old","prep_time":"PT1H40M","cook_time":"","total_time":"PT2H"}"#],
-        )
-        .unwrap();
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("legacy.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(r#"
+        CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
+        CREATE TABLE recipes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders(id),
+            path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, raw_toml TEXT NOT NULL, data_json TEXT NOT NULL
+        );
+        CREATE INDEX recipes_title ON recipes(title COLLATE NOCASE,id);
+        INSERT INTO folders VALUES(1,'/cached');
+        INSERT INTO recipes VALUES(1,1,'/cached/old.toml','Old','title = "Old" # Ångström',
+            '{"title":"Old","description":"Étouffée","categories":["Soup"],"prep_time":"PT1H40M","cook_time":"","total_time":"PT2H"}');
+        UPDATE sqlite_sequence SET seq=30 WHERE name='recipes';
+    "#).unwrap();
     drop(db);
+    let a = App::open(&path).unwrap();
+    assert_eq!(a.recipes("ångström", 10, 0).unwrap()[0].id, 1);
+    assert_eq!(
+        a.recipe_page("étouffée", "Soup", "time", 10, 0)
+            .unwrap()
+            .items[0]
+            .id,
+        1
+    );
+    assert_eq!(
+        a.conn()
+            .unwrap()
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name='recipes'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        30
+    );
     let cached = a.recipe(1).unwrap().unwrap();
     assert_eq!(cached.data.prep_time, Some(100));
     assert_eq!(cached.data.cook_time, None);
@@ -167,7 +192,7 @@ fn export_recipes_is_not_limited_to_browse_page_size() {
     let folder_id = db.last_insert_rowid();
     for i in 0..501 {
         db.execute(
-                "INSERT INTO recipes(folder_id,path,title,raw_toml,data_json) VALUES(?1,?2,?3,'title = \"Bulk\"','{\"title\":\"Bulk\"}')",
+                "INSERT INTO recipes(folder_id,path,path_key,title,raw_toml,data_json,fingerprint,title_search,description_search,raw_search) VALUES(?1,?2,CAST(?2 AS BLOB),?3,'title = \"Bulk\"','{\"title\":\"Bulk\"}',X'00','bulk','','title = \"bulk\"')",
                 params![folder_id, format!("/bulk/{i}.toml"), format!("Bulk {i:03}")],
             )
             .unwrap();

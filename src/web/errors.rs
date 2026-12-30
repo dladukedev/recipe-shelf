@@ -13,11 +13,27 @@ pub(super) fn accepted<T>(result: anyhow::Result<T>) -> topcoat::Result<bool> {
         Ok(_) => Ok(true),
         Err(error) => match error.downcast_ref::<DomainError>() {
             Some(
-                DomainError::InvalidInput(_) | DomainError::Conflict(_) | DomainError::NotFound(_),
+                DomainError::InvalidField(_, _)
+                | DomainError::InvalidInput(_)
+                | DomainError::Conflict(_)
+                | DomainError::NotFound(_),
             ) => Ok(false),
             Some(DomainError::Forbidden(_)) => Err(forbidden().into()),
             Some(DomainError::InvalidCredentials) => Err(unauthorized().into()),
             None => Err(server_error(error)),
         },
     }
+}
+
+pub(super) fn field_failure<T>(
+    result: anyhow::Result<T>,
+    fallback: &'static str,
+) -> topcoat::Result<Option<&'static str>> {
+    use crate::domain_error::DomainError;
+    if let Some(DomainError::InvalidField(code, _)) =
+        result.as_ref().err().and_then(|error| error.downcast_ref())
+    {
+        return Ok(Some(*code));
+    }
+    Ok((!accepted(result)?).then_some(fallback))
 }

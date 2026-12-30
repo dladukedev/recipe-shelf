@@ -174,9 +174,17 @@ impl App {
     }
     pub fn change_password(&self, actor: &User, current: &str, new: &str) -> Result<()> {
         validate_user(&actor.username, new)?;
-        if current.len() > 1024 || current == new {
-            return Err(DomainError::InvalidInput(
-                "check your current password and choose a different new password",
+        if current.len() > 1024 {
+            return Err(DomainError::InvalidField(
+                "current-password",
+                "current password is too long",
+            )
+            .into());
+        }
+        if current == new {
+            return Err(DomainError::InvalidField(
+                "password-same",
+                "choose a different new password",
             )
             .into());
         }
@@ -189,7 +197,9 @@ impl App {
             PasswordHash::new(&previous).map_err(|_| anyhow!("invalid stored password"))?;
         Argon2::default()
             .verify_password(current.as_bytes(), &parsed)
-            .map_err(|_| DomainError::InvalidInput("current password is incorrect"))?;
+            .map_err(|_| {
+                DomainError::InvalidField("current-password", "current password is incorrect")
+            })?;
         let hash = hash_password(new)?;
         let mut db = self.conn()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -249,10 +259,18 @@ fn require_transaction_admin(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<
 fn validate_user(u: &str, p: &str) -> Result<()> {
     let u = u.trim();
     if u.is_empty() || u.chars().count() > 64 {
-        return Err(DomainError::InvalidInput("username must contain 1 to 64 characters").into());
+        return Err(DomainError::InvalidField(
+            "username-length",
+            "username must contain 1 to 64 characters",
+        )
+        .into());
     };
     if !(8..=1024).contains(&p.len()) {
-        return Err(DomainError::InvalidInput("password must contain 8 to 1024 bytes").into());
+        return Err(DomainError::InvalidField(
+            "password-length",
+            "password must contain 8 to 1024 bytes",
+        )
+        .into());
     };
     Ok(())
 }
