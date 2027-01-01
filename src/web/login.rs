@@ -57,56 +57,61 @@ pub(super) fn login_form<'a>(
                         "Too many sign-in attempts. Wait five minutes and try again."
                     </p>
                 }
-                <form method="post" action=(action) class="stack">
-                    csrf_field()
-                    <div class="field">
-                        <label for="username">"Username"</label>
-                        <input
-                            class="control"
-                            id="username"
-                            name="username"
-                            type="text"
-                            autocomplete="username"
-                            required=(true)
-                            maxlength="64"
-                            aria-invalid=(username_error.is_some().to_string())
-                            aria-describedby=(if username_error.is_some() { "setup-username-error" } else { "" })
-                        />
-                        if let Some(message) = username_error {
-                            <p class="field-error" id="setup-username-error" role="alert">(message)</p>
-                        }
-                    </div>
-                    <div class="field">
-                        <label for="password">"Password" if setup { <span class="muted">" (8+ characters)"</span> }</label>
-                        <input
-                            class="control"
-                            id="password"
-                            name="password"
-                            type="password"
-                            autocomplete=(if setup { "new-password" } else { "current-password" })
-                            required=(true)
-                            minlength=(if setup { "8" } else { "1" })
-                            maxlength="1024"
-                            aria-invalid=(password_error.to_string())
-                            aria-describedby=(if password_error { "setup-password-error" } else { "" })
-                        />
-                        if password_error {
-                            <p class="field-error" id="setup-password-error" role="alert">"Enter a password of 8–1024 bytes."</p>
-                        }
-                    </div>
-                    <div class="button-row">
-                        <button class="button button-primary" type="submit">
-                            (if action == "/setup" {
-                                "Create administrator"
-                            } else {
-                                "Sign in"
-                            })
-                        </button>
-                        if guest_access {
-                            <a class="button" href=(href!(crate::web::recipes::home))>"Continue as guest"</a>
-                        }
-                    </div>
-                </form>
+                if !setup && crate::sso::enabled() {
+                    <a class="button button-primary" href=(crate::sso::start_url(cx))>"Sign in with "(crate::sso::provider())</a>
+                }
+                if !crate::sso::only() {
+                    <form method="post" action=(action) class="stack">
+                        csrf_field()
+                        <div class="field">
+                            <label for="username">"Username"</label>
+                            <input
+                                class="control"
+                                id="username"
+                                name="username"
+                                type="text"
+                                autocomplete="username"
+                                required=(true)
+                                maxlength="64"
+                                aria-invalid=(username_error.is_some().to_string())
+                                aria-describedby=(if username_error.is_some() { "setup-username-error" } else { "" })
+                            />
+                            if let Some(message) = username_error {
+                                <p class="field-error" id="setup-username-error" role="alert">(message)</p>
+                            }
+                        </div>
+                        <div class="field">
+                            <label for="password">"Password" if setup { <span class="muted">" (8+ characters)"</span> }</label>
+                            <input
+                                class="control"
+                                id="password"
+                                name="password"
+                                type="password"
+                                autocomplete=(if setup { "new-password" } else { "current-password" })
+                                required=(true)
+                                minlength=(if setup { "8" } else { "1" })
+                                maxlength="1024"
+                                aria-invalid=(password_error.to_string())
+                                aria-describedby=(if password_error { "setup-password-error" } else { "" })
+                            />
+                            if password_error {
+                                <p class="field-error" id="setup-password-error" role="alert">"Enter a password of 8–1024 bytes."</p>
+                            }
+                        </div>
+                        <div class="button-row">
+                            <button class="button button-primary" type="submit">
+                                (if action == "/setup" {
+                                    "Create administrator"
+                                } else {
+                                    "Sign in"
+                                })
+                            </button>
+                            if guest_access {
+                                <a class="button" href=(href!(crate::web::recipes::home))>"Continue as guest"</a>
+                            }
+                        </div>
+                    </form>
+                }
             </section>
         }),
         false,
@@ -165,6 +170,9 @@ pub(super) async fn setup_post(cx: &Cx, Form(form): Form<Credentials>) -> topcoa
 }
 #[page("/login")]
 pub(super) async fn login_get(cx: &Cx) -> topcoat::Result<impl View> {
+    if crate::sso::auto(cx) {
+        return Err(topcoat::router::error::redirect(crate::sso::start_url(cx)).into());
+    }
     if db(cx, |a| a.needs_setup()).await.map_err(server_error)? {
         return Err(redirect(href!(crate::web::login::setup_get).resolve(cx)).into());
     }
@@ -173,6 +181,9 @@ pub(super) async fn login_get(cx: &Cx) -> topcoat::Result<impl View> {
 }
 #[page(POST "/login")]
 pub(super) async fn login_post(cx: &Cx, Form(form): Form<Credentials>) -> topcoat::Result<()> {
+    if crate::sso::only() {
+        return Err(forbidden().into());
+    }
     require_csrf(cx, &form.csrf)?;
     let mut attempt = match login_attempt(cx) {
         Ok(attempt) => attempt,

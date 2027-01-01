@@ -96,7 +96,7 @@ async fn account_menu(cx: &Cx, logged: bool) -> topcoat::Result<impl View> {
                 if logged {
                     <a href=(href!(crate::web::settings::basic::settings))>"Settings"</a>
                     <a href=(href!(crate::web::collection::collection_export))>"Export recipes"</a>
-                    <form method="post" action=(href!(crate::web::login::logout))>
+                    <form method="post" action=(if crate::sso::enabled(){"/auth/logout"}else{"/logout"})>
                         csrf_field()
                         <button type="submit">"Sign out"</button>
                     </form>

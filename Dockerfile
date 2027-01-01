@@ -6,6 +6,9 @@ COPY templates/ ./templates/
 COPY static/ ./static/
 COPY scripts/render_pdf.py ./scripts/render_pdf.py
 RUN cargo build --release --locked
+COPY oidc ./oidc
+RUN cargo test --release --manifest-path oidc/Cargo.toml \
+    && cargo build --release --locked --manifest-path oidc/Cargo.toml
 
 FROM docker.io/library/debian:bookworm-slim AS runtime
 RUN apt-get update \
@@ -15,6 +18,7 @@ RUN /usr/bin/python3 -c 'from weasyprint import HTML; assert HTML(string="<p>PDF
 RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin recipe-shelf \
     && mkdir -p /data /recipes \
     && chown recipe-shelf:recipe-shelf /data
+COPY --from=builder /build/oidc/target/release/oidc-client /usr/local/bin/oidc-client
 COPY --from=builder /build/target/release/recipe-shelf /usr/local/bin/recipe-shelf
 ENV HOST=0.0.0.0 \
     PORT=3000 \

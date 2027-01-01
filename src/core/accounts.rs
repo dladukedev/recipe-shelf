@@ -13,6 +13,9 @@ static DUMMY_PASSWORD_HASH: OnceLock<String> = OnceLock::new();
 
 impl App {
     pub fn needs_setup(&self) -> Result<bool> {
+        if crate::sso::only() {
+            return Ok(false);
+        }
         Ok(self
             .conn()?
             .query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| {
@@ -47,13 +50,16 @@ impl App {
         self.issue_session(user)
     }
 
+    pub(crate) fn api_login(&self, username: &str, password: &str) -> Result<Login> {
+        self.issue_credentials(self.verify_credentials(username, password)?, true)
+    }
     fn verify_credentials(&self, username: &str, password: &str) -> Result<User> {
         if password.len() > 1024 {
             return Err(DomainError::InvalidCredentials.into());
         }
         let row: Option<(i64, String, bool, String)> = {
             let db = self.conn()?;
-            db.query_row("SELECT id,username,is_admin,password_hash FROM users WHERE username=?1 COLLATE NOCASE",[username.trim()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?
+            db.query_row("SELECT id,username,is_admin,password_hash FROM users WHERE username=?1 COLLATE NOCASE AND id NOT IN (SELECT user_id FROM disabled_accounts)",[username.trim()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?
         };
         let Some((id, name, admin, hash)) = row else {
             let dummy = DUMMY_PASSWORD_HASH.get_or_init(|| {
@@ -135,8 +141,8 @@ impl App {
             }
         }
         tx.execute(
-            "UPDATE users SET username=?1,is_admin=?2 WHERE id=?3",
-            params![username.trim(), is_admin, id],
+            "UPDATE users SET username=?1,is_admin=CASE WHEN id=?4 THEN is_admin ELSE ?2 END WHERE id=?3",
+            params![username.trim(), is_admin, id,actor.id],
         )
         .map_err(account_write_error)?;
         if let Some(hash) = hash {
@@ -152,6 +158,7 @@ impl App {
         Ok(())
     }
     pub fn delete_user(&self, actor: &User, id: i64) -> Result<()> {
+        self.require_admin(actor)?;
         if actor.id == id {
             return Err(DomainError::InvalidInput("you cannot delete your own account").into());
         }
@@ -234,11 +241,11 @@ impl App {
     pub(super) fn require_admin(&self, actor: &User) -> Result<()> {
         let real: Option<bool> = self
             .conn()?
-            .query_row("SELECT is_admin FROM users WHERE id=?1", [actor.id], |r| {
+            .query_row("SELECT is_admin OR id IN (SELECT user_id FROM active_oidc_admins) FROM users WHERE id=?1", [actor.id], |r| {
                 r.get(0)
             })
             .optional()?;
-        if real != Some(true) {
+        if !actor.is_admin || real != Some(true) {
             return Err(DomainError::Forbidden("administrator access required").into());
         };
         Ok(())
@@ -247,7 +254,7 @@ impl App {
 
 fn require_transaction_admin(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<()> {
     let admin = tx
-        .query_row("SELECT is_admin FROM users WHERE id=?1", [id], |r| {
+        .query_row("SELECT is_admin OR id IN (SELECT user_id FROM active_oidc_admins) FROM users WHERE id=?1", [id], |r| {
             r.get::<_, bool>(0)
         })
         .optional()?;

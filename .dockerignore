@@ -11,3 +11,10 @@
 !scripts/
 scripts/**
 !scripts/render_pdf.py
+
+!oidc/
+!oidc/Cargo.toml
+!oidc/client.rs
+oidc/target/
+.env
+!oidc/Cargo.lock

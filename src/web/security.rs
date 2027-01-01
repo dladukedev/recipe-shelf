@@ -39,7 +39,16 @@ pub(super) async fn security_headers(
     );
     headers.insert(
         http::header::REFERRER_POLICY,
-        http::HeaderValue::from_static("strict-origin-when-cross-origin"),
+        http::HeaderValue::from_static(
+            if topcoat::router::request::uri(cx)
+                .path()
+                .starts_with("/auth/")
+            {
+                "no-referrer"
+            } else {
+                "strict-origin-when-cross-origin"
+            },
+        ),
     );
     headers.insert(http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'self'"));
     // Only asset responses set a cache policy themselves. Unknown asset paths

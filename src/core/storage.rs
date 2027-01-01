@@ -20,12 +20,13 @@ impl App {
           CREATE TABLE IF NOT EXISTS recipes(id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, raw_toml TEXT NOT NULL, data_json TEXT NOT NULL);
           CREATE INDEX IF NOT EXISTS recipes_title ON recipes(title COLLATE NOCASE, id);")?;
         migrate_recipes(&mut db)?;
+        crate::sso::initialize(&db)?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             sync_lock: Arc::new(Mutex::new(())),
         })
     }
-    pub(super) fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.db
             .lock()
             .map_err(|_| anyhow!("database lock poisoned"))

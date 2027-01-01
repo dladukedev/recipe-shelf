@@ -10,10 +10,13 @@ pub(super) async fn api_login(
     cx: &Cx,
     Json(input): Json<ApiCredentials>,
 ) -> topcoat::Result<Json<crate::core::Login>> {
+    if crate::sso::only() {
+        return Err(forbidden().into());
+    }
     let mut attempt = login_attempt(cx).map_err(|_| too_many_requests(300))?;
     let username = input.username;
     let password = input.password;
-    match db(cx, move |a| a.login(&username, &password)).await {
+    match db(cx, move |a| a.api_login(&username, &password)).await {
         Ok(login) => {
             attempt.finish(true);
             Ok(Json(login))
@@ -30,10 +33,16 @@ pub(super) async fn api_logout(cx: &Cx) -> topcoat::Result<Json<serde_json::Valu
     let Some(token) = auth_token(cx) else {
         return Err(unauthorized().into());
     };
+    let bearer = topcoat::router::request::headers(cx).contains_key("authorization");
+    if !bearer && !crate::sso::origin_ok(cx) {
+        return Err(forbidden().into());
+    }
     db(cx, move |a| a.logout(&token))
         .await
         .map_err(server_error)?;
-    clear_session(cx);
+    if !bearer {
+        clear_session(cx);
+    }
     Ok(Json(serde_json::json!({"ok": true})))
 }
 #[route(GET "/api/recipes")]

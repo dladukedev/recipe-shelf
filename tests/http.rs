@@ -81,6 +81,22 @@ async fn mobile_api_auth_search_pagination_and_revocation() {
     assert_eq!(status, 200, "{login}");
     let token = login["token"].as_str().unwrap();
     assert_eq!(login["user"]["is_admin"], false);
+    let as_cookie = router
+        .handle(
+            Request::builder()
+                .uri("/api/auth/me")
+                .header("cookie", format!("recipe_session={token}"))
+                .body(Body::from(""))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(as_cookie.status(), 401);
+    assert_eq!(
+        request(&router, "GET", "/api/auth/me", Some(token), None)
+            .await
+            .0,
+        200
+    );
     assert!(login["user"].get("password").is_none());
 
     for path in [

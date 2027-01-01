@@ -22,7 +22,7 @@ use crate::exports::{ExportError, ExportFile};
 
 const SESSION: &str = "recipe_session";
 const CSRF: &str = "recipe_csrf";
-const SESSION_AGE: i64 = crate::core::TOKEN_TTL;
+
 path_param!(recipe_id: i64, error = bad_request);
 path_param!(api_recipe_id: i64, error = bad_request);
 path_param!(export_format);
@@ -79,6 +79,7 @@ pub fn router(app: App) -> Router {
     use topcoat::asset::RouterBuilderAssetExt;
     let (embedded_assets, asset_config) = assets::EmbeddedAssets::load();
     Router::builder()
+        .trusted_proxies(crate::sso::proxies())
         .discover()
         .cookies()
         .assets(asset_config)

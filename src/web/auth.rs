@@ -3,11 +3,16 @@ use super::*;
 pub(super) fn safe_cookie_jar(cx: &Cx) -> impl Cookies {
     cookies(cx)
         .default_path("/")
-        .default_same_site(SameSite::Strict)
+        .default_same_site(if crate::sso::enabled() {
+            SameSite::Lax
+        } else {
+            SameSite::Strict
+        })
         .default_secure(
-            std::env::var("COOKIE_SECURE")
-                .map(|v| v == "true" || v == "1")
-                .unwrap_or(false),
+            crate::sso::enabled()
+                || std::env::var("COOKIE_SECURE")
+                    .map(|v| v == "true" || v == "1")
+                    .unwrap_or(false),
         )
 }
 pub(super) fn csrf_token(cx: &Cx) -> String {
@@ -33,7 +38,7 @@ pub(super) fn session_token(cx: &Cx) -> Option<String> {
 #[memoize]
 pub(super) async fn authenticated_user(cx: &Cx, token: &str) -> topcoat::Result<Option<User>> {
     let token = token.to_owned();
-    db(cx, move |a| a.authenticate(&token))
+    db(cx, move |a| a.browser_user(&token))
         .await
         .map_err(server_error)
 }
@@ -52,15 +57,21 @@ pub(super) async fn web_user(cx: &Cx) -> topcoat::Result<User> {
 }
 
 pub(super) async fn require_web_user(cx: &Cx) -> topcoat::Result<User> {
-    current_web_user(cx)
-        .await?
-        .ok_or_else(|| redirect(href!(crate::web::login::login_get).resolve(cx)).into())
+    current_web_user(cx).await?.ok_or_else(|| {
+        redirect(crate::sso::login_url(
+            &topcoat::router::request::uri(cx).to_string(),
+        ))
+        .into()
+    })
 }
 
 pub(super) async fn recipe_viewer(cx: &Cx) -> topcoat::Result<Option<User>> {
     let user = current_web_user(cx).await?;
     if user.is_none() && db(cx, |a| a.require_login()).await.map_err(server_error)? {
-        return Err(redirect(href!(crate::web::login::login_get).resolve(cx)).into());
+        return Err(redirect(crate::sso::login_url(
+            &topcoat::router::request::uri(cx).to_string(),
+        ))
+        .into());
     }
     Ok(user)
 }
@@ -107,7 +118,7 @@ pub(super) fn checked_csrf(cx: &Cx, submitted: &str) -> bool {
 pub(super) fn set_session(cx: &Cx, token: &str) {
     safe_cookie_jar(cx).default_http_only(true).add(
         Cookie::build((SESSION, token.to_owned()))
-            .max_age(topcoat::cookie::time::Duration::seconds(SESSION_AGE))
+            .max_age(topcoat::cookie::time::Duration::seconds(crate::sso::ttl()))
             .build(),
     );
 }
@@ -125,6 +136,12 @@ pub(super) fn auth_token(cx: &Cx) -> Option<String> {
 }
 pub(super) async fn api_user(cx: &Cx) -> topcoat::Result<User> {
     let token = auth_token(cx).ok_or_else(unauthorized)?;
+    if topcoat::router::request::headers(cx).contains_key("authorization") {
+        return db(cx, move |a| a.authenticate(&token))
+            .await
+            .map_err(server_error)?
+            .ok_or_else(|| unauthorized().into());
+    }
     authenticated_user(cx, &token)
         .await
         .clone()?

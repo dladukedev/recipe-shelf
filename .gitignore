@@ -35,3 +35,5 @@ __pycache__/
 Thumbs.db
 
 # Keep Cargo.lock, templates, and embedded static assets tracked.
+
+/oidc/target/

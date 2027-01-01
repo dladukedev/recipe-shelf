@@ -2,6 +2,10 @@
 
 A self-hosted recipe browser for TOML recipe collections. Search and filter recipes, manage accounts, and export recipes as text, Markdown, or PDF with customizable templates.
 
+## Optional single sign-on
+
+Local authentication remains the default. See [Authentication and recovery](AUTHENTICATION.md) for the Authelia client example, trusted proxy settings, account linking, and switching from hybrid to OIDC-only mode. Use an image built with the bundled OIDC client before enabling SSO.
+
 ## Set up with Docker Compose
 
 Install Docker with the Compose plugin on your server.

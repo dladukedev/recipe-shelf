@@ -1,0 +1,10 @@
+# Optional secret mount. Combine with compose.yaml.
+services:
+  recipe-shelf:
+    environment:
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+    secrets:
+      - oidc_client_secret
+secrets:
+  oidc_client_secret:
+    file: ${OIDC_SECRET_PATH:?Set the path to this application's client secret}
